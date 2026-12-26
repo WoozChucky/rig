@@ -14720,17 +14720,19 @@ TEST(instances_are_found_again_among_many) {
 }
 
 TEST(an_instance_made_while_making_another_is_found_again) {
-    // Making f's instance for G's value works out E, whose value makes
-    // another of f's: main's call finds that one, so its body's mistake is
-    // said once for each of the two.
+    // Making f's instance for G's value works out E, whose values make
+    // two of f's, one for the same 9: main's calls find those, so the
+    // body's mistake is said once for each of the three.
     Arena a = arena_make();
     CHECK_STR(check_source(&a, "G :: #run f(cast(E) 9);\n"
-                               "E :: enum { A :: #run f(cast(E) 7); }\n"
+                               "E :: enum { A :: #run f(cast(E) 9); B :: #run f(cast(E) 7); }\n"
                                "f :: ($K: E) -> int { y: int = \"a\"; return 1; }\n"
-                               "main :: () { f(cast(E) 7); }\n"),
+                               "main :: () { f(cast(E) 9); f(cast(E) 7); }\n"),
               "2:1: 'E' is defined in terms of itself\n"
               "3:32: a value of type 'string' doesn't convert to 'int' implicitly\n"
-              "    in 'f' with K = cast(E) 7, called at test.rig:2:23\n"
+              "    in 'f' with K = cast(E) 7, called at test.rig:2:47\n"
+              "3:32: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "    in 'f' with K = cast(E) 9, called at test.rig:2:23\n"
               "3:32: a value of type 'string' doesn't convert to 'int' implicitly\n"
               "    in 'f' with K = cast(E) 9, called at test.rig:1:11\n");
     arena_free(&a);
@@ -20462,7 +20464,9 @@ TEST(operators_declared_twice_among_many) {
     // checked, when an operand's type may be told by its name alone, or not:
     // a view, an array, or an instance, whose types are compared then too.
     // Generic ones are compared as written, any '$' skipped, one in a string
-    // or a comment too.
+    // or a comment too. One on S8 and S6 is compared with each before it
+    // on the two: one the other way round isn't the same, the next is, and
+    // one that returns nothing has only that mistake said.
     Arena a = arena_make();
     for (s64 early = 0; early < 2; early++) {
         Array<u8> text = {};
@@ -20495,6 +20499,10 @@ TEST(operators_declared_twice_among_many) {
                             "operator + :: (a: Named($T, \"Named\"), b: S1) -> int { return 18; }\n"          // 102
                             "operator + :: (a: [2 /* $( */]Box($T), b: S1) -> int { return 19; }\n"           // 103
                             "operator + :: (a: [2 /* ( */]Box($T), b: S1) -> int { return 20; }\n"            // 104
+                            "operator + :: (a: S6, b: S8) -> int { return 21; }\n"                            // 105
+                            "operator + :: (a: S8, b: S6) -> int { return 22; }\n"                            // 106
+                            "operator + :: (a: S8, b: S6) -> int { return 23; }\n"                            // 107
+                            "operator + :: (a: S8, b: S6) { }\n"                                              // 108
                             "main :: () { }\n"));
         array_add(&text, (u8)0);
         String expected = string_printf(
@@ -20510,7 +20518,9 @@ TEST(operators_declared_twice_among_many) {
                 "98:29: unknown type 'Nope'\n"
                 "99:1: 'operator+(Box($V), S2)' is already declared at test.rig:92:1\n"
                 "102:1: 'operator+(Named($T, \"Named\"), S1)' is already declared at test.rig:101:1\n"
-                "104:1: 'operator+([2 /* ( */]Box($T), S1)' is already declared at test.rig:103:1\n",
+                "104:1: 'operator+([2 /* ( */]Box($T), S1)' is already declared at test.rig:103:1\n"
+                "107:1: 'operator+(S8, S6)' is already declared at test.rig:106:1\n"
+                "108:1: operator + returns one value, not none\n",
             early ? "1:6: a global's value must be known while compiling, for now\n" : "");
         CHECK_STR(check_with_preload(&a, (const char *)text.data), string_cstr(&a, expected));
         array_free(&text);
@@ -21651,6 +21661,18 @@ TEST(operators_compared_early_look_up_no_more) {
                            "operator - :: (a: J.Y, b: A) -> int { return 1; }\n"
                            "main :: () { }\n"),
               "main.rig:8:1: 'operator-(Y, A)' is already declared at DIR/main.rig:7:1\n");
+
+    // So are those whose types aren't checked yet when some already are: g's
+    // parameter compares them after the first is checked, before B's.
+    CHECK_STR(check_with_preload(&a, "A :: struct { v: int; }\n"
+                                     "B :: struct { v: int; }\n"
+                                     "f :: (x: $T) -> int { a: A; b := a - a; return 2; }\n"
+                                     "operator - :: (a: A, b: A) -> int { return 1; }\n"
+                                     "g :: (x: [#run f(1)]int) { }\n"
+                                     "operator - :: (a: B, b: B) -> int { return 1; }\n"
+                                     "operator - :: (a: B, b: B) -> int { return 1; }\n"
+                                     "main :: () { }\n"),
+              "7:1: 'operator-(B, B)' is already declared at test.rig:6:1\n");
     arena_free(&a);
 }
 
