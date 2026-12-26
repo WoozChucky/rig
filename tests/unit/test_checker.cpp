@@ -20381,14 +20381,19 @@ TEST(a_name_a_condition_read_keeps_its_meaning) {
     // taken branch then declares, or imports a second of, would have two
     // meanings in one program (issue #436): an error, at the first use the
     // conditions reached, however many they reached. m's Byte is a u8, and
-    // the other Bytes are u16s: the branch's own, loaded.rig's, n's, and
-    // those of k's and own's own #ifs.
+    // the other Bytes are u16s, but for a procedure and a named import among
+    // the branch's own: loaded.rig's, n's, and those of k's, own's, hidden's
+    // and other's own #ifs.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "a_name_a_condition_read");
     write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\nLEVEL :: 2;\n");
     write_scope_module(&a, dir, "n", "module.rig", "Byte :: u16;\n");
     write_scope_module(&a, dir, "k", "module.rig", "#if true { Byte :: u16; }\n");
     write_scope_module(&a, dir, "own", "module.rig", "#import \"m\";\n#if size_of(Byte) == 1 { Byte :: u16; }\n");
+    write_scope_module(&a, dir, "hidden", "module.rig",
+                       "#import \"m\";\n#scope_module\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { Byte :: u16; }\n");
+    write_scope_module(&a, dir, "other", "module.rig",
+                       "#import \"n\";\n#scope_module\n#if size_of(Byte) == 2 { Byte :: u16; }\n");
     CHECK(os_write_file(string_printf(&a, STR_FMT "/loaded.rig", STR_ARG(dir)), str("Byte :: u16;\n")));
     CHECK(os_write_file(string_printf(&a, STR_FMT "/reads.rig", STR_ARG(dir)),
                         str("#if size_of(Byte) == 1 { one :: 1; }\n#scope_file\nByte :: u16;\n")));
@@ -20427,6 +20432,8 @@ TEST(a_name_a_condition_read_keeps_its_meaning) {
         {"#if true { #load \"imports.rig\"; }", "imports.rig:1:13", both_n},
         // The condition and the branch are a module's, in its scope.
         {"#import \"own\";", "modules/own/module.rig:2:13", written},
+        // The program's condition read it first, where it's still m's.
+        {"#import \"hidden\";\n#if size_of(Byte) == 1 { one :: 1; }", "modules/hidden/module.rig:3:18", written},
         // One error, however many uses the conditions reached.
         {"S :: struct { b: Byte; bs: [2]Byte; }\nT :: struct { b: Byte; }\n"
          "#if size_of(S) == 3 && size_of(T) == 1 && size_of(Byte) == 1 { Byte :: u16; }",
@@ -20444,6 +20451,14 @@ TEST(a_name_a_condition_read_keeps_its_meaning) {
                            "main :: () { }\n"),
               "main.rig:2:14: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"
               "main.rig:2:22: 'LEVEL' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // Nor is one name of two imports one mistake: the program's is m's, the
+    // module's n's.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n#import \"other\";\n#if size_of(Byte) == 1 { Byte :: u16; }\n"
+                           "main :: () { }\n"),
+              "main.rig:3:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"
+              "modules/other/module.rig:3:13: 'Byte' is declared in a top-level #if, so it can't decide another "
+              "top-level #if\n");
     arena_free(&a);
 }
 
@@ -20452,10 +20467,12 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
     // the program they make is said, big's having no declaration among it,
     // nor in what no branch touches, Y and K, nor that X, which needs K, is
     // no type. Where the name changed only through a mistake said already, a
-    // syntax error or a name declared twice, that one is all that's said.
+    // syntax error or a name declared twice, that one is said in its place,
+    // and what else is wrong in the program, y's value, is still said.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "a_name_that_changed");
     write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "Byte :: u16;\n");
     write_scope_module(&a, dir, "twice", "module.rig", "#if true { Byte :: u16; }\nByte :: u8;\n");
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\n"
@@ -20467,13 +20484,24 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
                            "K :: 1 + \"a\";\n"
                            "main :: () { s: S; t: T; s.b = 300; s.b = t.b; big(); x: X; }\n"),
               "main.rig:2:18: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // So it is with a second import's Byte, whose every use would say it's
+    // both's.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n"
+                           "S :: struct { b: Byte; c: Byte; }\n"
+                           "#if size_of(S) == 2 { #import \"n\"; } else { big :: () {} }\n"
+                           "main :: () { x: Byte = 300; big(); }\n"),
+              "main.rig:2:18: 'Byte' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
+              "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { Byte :: 3 4; }\n"
-                           "main :: () { }\n"),
-              "main.rig:3:33: expected ';', found integer literal\n");
+                           "main :: () { y: int = \"a\"; }\n"),
+              "main.rig:3:33: expected ';', found integer literal\n"
+              "main.rig:4:23: a value of type 'string' doesn't convert to 'int' implicitly\n");
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"twice\";\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { one :: 1; }\n"
-                           "main :: () { }\n"),
+                           "main :: () { y: int = \"a\"; }\n"),
+              "main.rig:4:23: a value of type 'string' doesn't convert to 'int' implicitly\n"
               "modules/twice/module.rig:2:1: 'Byte' is already declared at DIR/modules/twice/module.rig:1:12\n");
     // What a condition said itself stays: X's own mistake, which it would
     // only repeat, isn't said here.
