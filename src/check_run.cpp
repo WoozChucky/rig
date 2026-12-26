@@ -746,11 +746,10 @@ bool reach_descriptions(Checker *c, Position at, Array<Type *> types) {
 //    part sized since it was met is of size 0 or holds one (check_c_sizes):
 //    refused, it leaves the #run without a value. One that fails, said
 //    there, has no value either. In a check that runs no compile-time
-//    code (Ast_File.no_compile_time_code, rig lsp-check's for a workspace
-//    the editor doesn't trust) it never runs: walked and sized, it stops
-//    with no value, as one that failed. So the walk of a #run that reaches
-//    it stops there too (walk_expression), and what lies past it isn't
-//    said.
+//    code (Ast_File.no_compile_time_code) it never runs: walked and sized,
+//    it stops with no value, as one that failed. So the walk of a #run that
+//    reaches it stops there too (walk_expression), and what lies past it
+//    isn't said.
 Type *check_run(Checker *c, Ast_Run *run) {
     if (run->checked) return run->type;
     run->checked = true;
@@ -806,10 +805,9 @@ Type *check_run(Checker *c, Ast_Run *run) {
     // (check_c_sizes), would reach lowering if the run called it: it
     // doesn't run, and has no value.
     if (!check_c_sizes(c, false)) return t;
-    // A check that runs no compile-time code (Ast_File.no_compile_time_code,
-    // rig lsp-check's for a workspace the editor doesn't trust) stops here:
-    // what it reaches is checked, its mistakes said, but it doesn't run,
-    // and has no value.
+    // A check that runs no compile-time code (Ast_File.no_compile_time_code)
+    // stops here: what it reaches is checked, its mistakes said, but it
+    // doesn't run, and has no value.
     if (c->file->no_compile_time_code) return t;
     // Its type first: lowering gives its procedure the result it has.
     run->type = t;
