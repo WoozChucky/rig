@@ -15794,6 +15794,8 @@ TEST(baked_parameter_mistakes) {
         {"typo :: ($int: Typ, $N: int, a: N, b: int(3)) { }",
          "10:11: 'int' is a built-in type\n10:16: unknown type 'Typ'\n10:33: 'N' is not a type\n"
          "10:39: 'int' isn't generic, so it takes no arguments\n"},
+        {"typo :: ($int: Type, $N: int, a: N) { }",
+         "10:11: 'int' is a built-in type\n10:34: 'N' is not a type\n"},
         // A call checked before the signature takes no parameter for one.
         {"main :: () { }\nx := typo(int);\ntypo :: ($N: int) -> int { return N; }",
          "11:11: 'int' is a type, not a value\n"},
@@ -16776,6 +16778,17 @@ TEST(generic_struct_declaration_mistakes) {
     const Case cases[] = {
         {"S :: struct (T: Type, T: Type) { }\n", "x: S(int, int); y: S(u8, u8);",
          "1:23: 'T' is already declared at test.rig:1:14\n"},
+        // Once with a #modify block too, which declares one variable of the
+        // name, however many parameters have it.
+        {"S :: struct (T: int, T: int) #modify { return true; } { }\n", "x: S(1, 2); y: S(3, 4);",
+         "1:22: 'T' is already declared at test.rig:1:14\n"},
+        {"S :: struct (T: Type, T: int, T: Type) #modify { return T == int; } { a: T; }\n",
+         "x: S(int, 1, int); y: S(u8, 1, u8);",
+         "1:23: 'T' is already declared at test.rig:1:14\n1:31: 'T' is already declared at test.rig:1:14\n"},
+        {"S :: struct (int: Type, int: Type) #modify { return true; } { }\n", "x: S(u8, u8); y: S(u16, u16);",
+         "1:14: 'int' is a built-in type\n1:25: 'int' is already declared at test.rig:1:14\n"},
+        {"S :: struct (T: Type) #modify { return true; } { T: int; }\n", "x: S(int); y: S(u8);",
+         "1:50: 'T' is already declared at test.rig:1:14\n"},
         {"S :: struct (int: Type) { }\n", "x: S(u8); y: S(u16);", "1:14: 'int' is a built-in type\n"},
         {"S :: struct (T: Type) { T: int; }\n", "x: S(int); y: S(u8);",
          "1:25: 'T' is already declared at test.rig:1:14\n"},

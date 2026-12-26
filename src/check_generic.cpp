@@ -846,8 +846,10 @@ static void check_baked_parameter(Checker *c, Ast_Proc *generic, s64 index, Arra
             param->is_mistyped = true;  // $U: T, T's own type a mistake: said there
             return;
         }
-        bool named = written->kind == AST_TYPE_NAME && !is_type_parameter(declared, parameter_name(written)) &&
-                     !is_constant_parameter(declared, parameter_name(written));
+        // A built-in type's name is the type (spec 3.1), whatever a $ named
+        // so, refused, declares: $int: Type, $N: int.
+        bool named = written->kind == AST_TYPE_NAME && !is_constant_parameter(declared, parameter_name(written)) &&
+                     (type_from_name(written->name) || !is_type_parameter(declared, parameter_name(written)));
         t = named ? resolve_written(c, written, true) : nullptr;
         if (named && !t) {
             // Its own mistake, said, or said before (a struct that holds
@@ -1968,9 +1970,13 @@ bool check_modify(Checker *c, Ast_Modify *modify, String name, Position at, Arra
     // Its variables, one per parameter, which the block's body declares in
     // its own scope (checker.cpp's check_body): a type parameter's of type
     // Type, a constant one's of the constant's type (null when the
-    // generic's own check refused it, its mistake said).
+    // generic's own check refused it, its mistake said). A struct's second
+    // parameter of a name declares none, as a procedure's doesn't
+    // (add_generic_parameter): its mistake is said at the generic, which
+    // makes no instance, so the block never runs without it.
     for (s64 i = 0; i < declared.count; i++) {
         Generic_Binding *b = &declared[i];
+        if (binding_named(&declared, b->name) != b) continue;
         Ast_Var *var = ast_new<Ast_Var>(c->arena, AST_VAR, b->declared);
         var->name = b->name;
         var->type = b->is_type ? &type_type : b->type;
