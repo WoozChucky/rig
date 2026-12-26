@@ -913,13 +913,11 @@
 //   check_decided_names). One a branch declares, or a file it loads, is
 //   told as a name only a branch has is, "'Byte' is declared in a top-level
 //   #if, so it can't decide another top-level #if" (or "is loaded by a
-//   #load in ...", or, in a module that a branch imports, "is imported by
-//   an #import in ...", even where an #if of the module's own declares it),
-//   and one two imports have what any use of it is, "'Byte' is both m's (at
-//   ...) and n's (at ...); ...", at the first use a condition reached.
-//   After that check() says nothing more (a top-level name declared twice,
-//   say, was said before), and it runs no code: the branches were picked on
-//   another meaning.
+//   #load in ..."), and one two imports have what any use of it is,
+//   "'Byte' is both m's (at ...) and n's (at ...); ...", at the first use a
+//   condition reached. After that check() says nothing more (a top-level
+//   name declared twice, say, was said before), and it runs no code: the
+//   branches were picked on another meaning.
 //
 // Type information and Any (issue #153, spec 3.16, 5.19).
 // - type_info(T) is the address of T's description, a *Type_Info: Preload
