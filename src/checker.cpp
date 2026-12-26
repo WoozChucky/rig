@@ -3306,8 +3306,8 @@ static void find_node_at(Ast *node, void *data) {
     ast_each_child(node, find_node_at, data);
 }
 
-// Withdraws the errors of a condition that failed that are said of a value
-// a name that means something else now is part of (Decided_Name.changed).
+// Withdraws the errors of a condition, `failed`, that are said of a value a
+// name that means something else now is part of (Decided_Name.changed).
 // Any other error of the condition is another mistake's. The error's value
 // is its range (Diagnostic.end), or, for one at an operator, a call's '(' or
 // a member's name, the range of the node there, in the condition or in the
@@ -3356,11 +3356,12 @@ static void decide_if(Checker *c, Ast_If_Directive *first) {
         first->checked++;
         s64 noted = c->file->decided_names.count, said = c->diag->messages.count;
         if (c->deciding) c->condition = arm->condition;
-        if (!check_if_condition(c, arm->condition)) {
-            if (c->deciding) {
-                array_add(&c->file->failed_conditions, {arm->condition, noted, c->file->decided_names.count, said,
-                                                        c->diag->messages.count});
-            }
+        bool worked_out = check_if_condition(c, arm->condition);
+        if (c->deciding && c->diag->messages.count > said) {
+            array_add(&c->file->failed_conditions, {arm->condition, noted, c->file->decided_names.count, said,
+                                                    c->diag->messages.count});
+        }
+        if (!worked_out) {
             first->failed = true;
             for (Ast *rest = ast_next_arm(arm); rest && in_shadow(c); rest = ast_next_arm(rest)) {
                 first->checked++;

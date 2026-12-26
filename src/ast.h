@@ -1354,10 +1354,11 @@ struct Decided_Name {
     bool changed;   // it means something else now (check_decided_names)
 };
 
-// A top-level #if's condition that failed (Ast_File.failed_conditions):
-// the names noted on the way, from the `noted`th of Ast_File.decided_names
-// to just before the noted_end'th, and its errors, from the `said`th of
-// Diagnostics.messages to just before the said_end'th.
+// A top-level #if's condition that said an error, worked out all the same
+// or not (Ast_File.failed_conditions): the names noted on the way, from the
+// `noted`th of Ast_File.decided_names to just before the noted_end'th, and
+// its errors, from the `said`th of Diagnostics.messages to just before the
+// said_end'th.
 struct Failed_Condition {
     Ast *condition;
     s64 noted, noted_end;
@@ -1526,7 +1527,7 @@ struct Ast_File {
     // it looked, one use more than once maybe: a branch taken then or later
     // may change what it means, which check() looks at first
     // (checker.cpp's check_decided_names), freeing the list, and that of
-    // the conditions that failed, whose errors may be of such a name.
+    // the conditions that said an error, which may be of such a name.
     Array<Decided_Name> decided_names;
     Array<Failed_Condition> failed_conditions;
     s64 base_files;  // how many files were read when the decider was made, those outside every #if; a

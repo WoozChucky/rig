@@ -21090,6 +21090,8 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
         {"#if N.x { }", "", "2:5", ""},
         {"#if N[0] { }", "", "2:5", ""},
         {"#if size_of(N) == 1 { }", "", "2:13", ""},
+        // Worked out all the same: the array's count is known.
+        {"#if string.[N].count == 2 { }", "", "2:13", ""},
         {"#if M == 3 { } else #if N { }", "", "2:25", ""},
         {"#if N { }\n#if !N { }\n#if N == true { }", "", "2:5", ""},
         {"K :: N;\n#if K { }", "", "2:6", ""},
