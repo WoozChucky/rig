@@ -85,8 +85,8 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
 ## Limits
 
 - **Each use of an operator still goes through every declaration of its token.** n operators each used once take 0.06 s for 1,000, 0.23 for 2,000 and 0.97 for 4,000 (main: 0.23, 0.89 and 3.8), nearly all of it in `might_serve`; 20,000 uses of 300 operators take 0.6 s on both, and 5,000 uses of 30 about 0.04. A quicker way must keep `might_serve` as wide as it is: a first prototype asked a checked parameter's own type there, and a generated program with a broken operand type got a second error, `'+' needs numbers, not 'A'`, that main doesn't give. For the same reason main is quiet about `x + x`, of two `A`s, beside `operator + :: (a: A, b: C)` with `C :: struct { c: C; }`.
-- **Operators used in a global's or a constant's value, or a `#run`, before their signatures are checked,** are compared pair by pair as on main: EARLY.
-- **Generic operators** are compared with each other as on main: GENERIC.
+- **Operators used in a global's or a constant's value, or a `#run`, before their signatures are checked,** are compared pair by pair as on main: 0.06 s for 1,000 and 0.22 for 2,000 (main: 0.16 and 0.64), no time to see for 300.
+- **Generic operators** are compared with each other as on main: 0.13 s for 500, 0.48 for 1,000 and 1.8 for 2,000 (main: 0.22, 0.64 and 2.6). A program has a few.
 - **Thousands of duplicates of one operator** stay quadratic (2,000 take 0.55 s, and 6.0 on main): each is compared with all, which only a mistake makes.
 - **Left out, with what each costs:**
 
