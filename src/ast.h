@@ -459,8 +459,8 @@ struct Ast_Modify {
     Position pos;              // its '#modify'
     Ast_Proc *proc;            // the block as a procedure named "#modify", at the directive: no parameters,
                                // results bool and string (the parser's); its modify_of is this
-    Array<Ast_Var *> vars;     // one per type or constant parameter, in the generic's order, at what
-                               // declares it, of type Type or the constant's (check_modify)
+    Array<Ast_Var *> vars;     // one per name of a type or constant parameter, in the generic's order, at
+                               // what declares it first, of type Type or the constant's (check_modify)
     Ast_Resolve resolve;       // its check: once
     bool had_errors;           // its check said a mistake: the generic makes no instance
     bool describes;            // it takes type_info of a Type value: Type values are descriptions'
@@ -621,7 +621,8 @@ struct Ast_Const : Ast {
                           // withdraw_repeated_not_a_type). {} for the constants parse_constant doesn't
                           // make: an enum's member, which no type name finds, and a constant
                           // parameter's binding or OS, whose type is set, so no note of theirs is
-                          // withdrawn. For one a broken statement stands for (parser.cpp's
+                          // withdrawn, and which are no aliases, whatever a binding's value names
+                          // (follow_alias). For one a broken statement stands for (parser.cpp's
                           // recover_statement), the statement's last token (Ast_Error.end), which
                           // may be a '}'
 };
@@ -1331,8 +1332,8 @@ struct Ast_Scope {
 
 // A "'X' is not a type" said of constant X where a type is written: X, and
 // the message's index in the Diagnostics, so check() can withdraw it once X
-// turns out to have failed by a mistake of its own (checker.cpp's
-// withdraw_repeated_not_a_type).
+// turns out to have failed by a mistake of its own, or to be an alias whose
+// mistake an earlier use says (checker.cpp's withdraw_repeated_not_a_type).
 struct Constant_Not_A_Type {
     Ast_Const *constant;
     s64 message;
@@ -1500,8 +1501,9 @@ struct Ast_File {
     // written, in the order said (Constant_Not_A_Type): kept on the tree,
     // not the Checker, so a decider's notes (a struct a top-level #if's
     // condition lays out) wait for check() too, which withdraws the ones
-    // that repeat X's own mistake and frees the list, at its end or as a
-    // #run's exit() ends the process (checker.cpp's withdraw_at_exit).
+    // that repeat X's own mistake, or what an earlier use of an alias says,
+    // and frees the list, at its end or as a #run's exit() ends the process
+    // (checker.cpp's withdraw_at_exit).
     Array<Constant_Not_A_Type> constants_not_types;
     // Each name a decider found among the imports' (spec 4.9), in the order
     // it looked, one use more than once maybe: a branch taken then or later

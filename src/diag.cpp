@@ -112,9 +112,7 @@ static String source_line(String text, s64 start) {
     return string_slice(text, start, end - start);
 }
 
-// Whether x comes before y: file by file in load order (Source_File.order),
-// then line and column.
-static bool comes_before(Diagnostics *d, Position x, Position y) {
+bool diag_comes_before(Diagnostics *d, Position x, Position y) {
     if (x.file != y.file) return d->files[x.file].order < d->files[y.file].order;
     if (x.line != y.line) return x.line < y.line;
     return x.col < y.col;
@@ -140,7 +138,7 @@ void diag_sort(Diagnostics *d) {
             s64 end = middle + width < n ? middle + width : n;
             s64 i = left, k = middle, out = left;
             while (i < middle && k < end) {
-                to[out++] = comes_before(d, from[k].pos, from[i].pos) ? from[k++] : from[i++];
+                to[out++] = diag_comes_before(d, from[k].pos, from[i].pos) ? from[k++] : from[i++];
             }
             while (i < middle) to[out++] = from[i++];
             while (k < end) to[out++] = from[k++];

@@ -707,6 +707,14 @@ TEST(shadows_say_nothing) {
                                     "shaped :: (a: $T) { v: C; }\n"
                                     "main :: () {}\n"),
                                 false);
+    // Nor does it take the place of a later use's, an alias's first (issue
+    // #430): shaped, never called, says nothing, so main's use does.
+    check_shadows_leave_nothing(&a,
+                                str("C :: 5;\n"
+                                    "D :: C;\n"
+                                    "shaped :: (a: $T) { v: D; }\n"
+                                    "main :: () { v: D; }\n"),
+                                true);
     arena_free(&a);
 }
 

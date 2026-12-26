@@ -87,7 +87,7 @@ struct Diagnostics {
     void (*at_exit)(void *data);  // called with at_exit_data by the atexit handler
                                   // (diag_print_at_exit) before it sorts and prints the messages;
                                   // null: nothing. check() sets it while it runs, to withdraw first
-                                  // the notes that repeat a constant's own mistake (checker.cpp's
+                                  // the notes that repeat another message (checker.cpp's
                                   // withdraw_at_exit)
     void *at_exit_data;
 };
@@ -149,6 +149,10 @@ const Array<s64> *diag_line_starts(Diagnostics *d, s32 file);
 // that is made, a line costs the same however far down the file it is, and
 // thousands of errors don't each read the text from its start.
 s64 diag_file_line_start(Diagnostics *d, s32 file, s32 line);
+
+// Whether x comes before y: file by file in load order (Source_File.order),
+// then line and column.
+bool diag_comes_before(Diagnostics *d, Position x, Position y);
 
 // Sorts the errors by file, in load order (Source_File.order), then line,
 // then column, keeping the order of errors at the same place. Each stage
