@@ -95,9 +95,9 @@
 
 ### Task 3: The spec, and everything
 
-- [ ] **Step 1: spec 10.8.** A paragraph **Signals** before **The C locale**: a signal sent to the process comes to the thread the interpreted code runs on; a blocked one waits, and Ctrl+C with it while a run that blocks `SIGINT` goes on; a signal blocked in a run is blocked until the run ends; a handler stays until the compiler ends. In the paragraph on a Rig procedure that C calls outside every call, the clause "or that the system gives another of the compiler's threads (as it gives an alarm, or a signal sent to the whole process)" goes.
-- [ ] **Step 2: both suites,** debug and release on Linux, debug on Windows: 0 failed. The prototype: 2,288 unit tests and 3,924 of run-tests on Linux in each build (6 skipped, raylib's and the network's); 2,303 and 3,953 on Windows.
-- [ ] **Step 3: mutations,** in a scratch copy: without `interp_run`'s call the mask's unit test fails; with only the crash signals blocked, 5 of the `signals` tests fail; without `rig lsp-check`'s thread `lsp_child_dies_with_the_server` fails.
+- [x] **Step 1: spec 10.8.** A paragraph **Signals** before **The C locale**: a signal sent to the process comes to the thread the interpreted code runs on; a blocked one waits, and Ctrl+C with it while a run that blocks `SIGINT` goes on; a signal blocked in a run is blocked until the run ends; a handler stays until the compiler ends. In the paragraph on a Rig procedure that C calls outside every call, the clause "or that the system gives another of the compiler's threads (as it gives an alarm, or a signal sent to the whole process)" goes.
+- [x] **Step 2: both suites,** debug and release on Linux, debug on Windows: 0 failed. The prototype: 2,288 unit tests and 3,924 of run-tests on Linux in each build (6 skipped, raylib's and the network's); 2,303 and 3,953 on Windows.
+- [x] **Step 3: mutations,** in a scratch copy: without `interp_run`'s call the mask's unit test fails; with only the crash signals blocked, 5 of the `signals` tests fail; without `rig lsp-check`'s thread `lsp_child_dies_with_the_server` fails.
 - [ ] **Step 4: commit.** The Mac's script (below) is run before the merge, by the maintainer: no task waits for it.
 
 ## What a Mac must run before merging
