@@ -1,8 +1,9 @@
 // test_llvm.cpp: Rig's IR to LLVM IR and object files: hello world from
 // tokens (issue #10), with the time each part of its object takes (issue
-// #173), then IR built by hand for issues #32 to #37 (integer widths,
-// blocks and branches, the runtime's panic, several results) and #52 (the
-// panic flushing first); C functions declared on Windows under the
+// #173) and the programs and the stack frames too large for one (#438);
+// then IR built by hand for issues #32 to #37 (integer widths, blocks and
+// branches, the runtime's panic, several results) and #52 (the panic
+// flushing first); C functions declared on Windows under the
 // Universal C Runtime's names, the time functions' 64-bit ones (#161) and
 // _hypotf (#148); globals and floats (#32 to #37) and memory (#56); then
 // milestone 2c's line tables (#71), on modules lowered from source, with
@@ -179,6 +180,335 @@ TEST(llvm_emit_object_gives_its_parts_times) {
         else CHECK_EQ(times.optimising, 0);
         CHECK(times.object > 0);
     }
+    arena_free(&a);
+}
+
+TEST(llvm_refuses_a_program_too_big_for_its_system) {
+    // A program whose variables take more than the system loads, or than its
+    // code reaches, can't run (spec 9.4): said before a byte is written,
+    // `table` with a first value that isn't all zeros being 5 GB of the
+    // file, as a constant is even when they are. It's reported at the largest
+    // of them. On Linux a zeroed variable that nothing used comes after may
+    // be of any size. What the optimiser removes counts nowhere, and isn't
+    // where the error is.
+    static const struct {
+        const char *source;
+        bool optimize;
+        s64 windows, linux_x64, macos;  // the limit the message says; 0: it's written
+        const char *at;                 // the error's line and column
+    } cases[] = {
+        {"T :: struct { n: int; b: [5000000000]u8; }\ntable: T = .{n = 1};\nmain :: () { table.n = 2; }", false,
+         1996488704, 2147483648, 2013265920, "2:1"},
+        {"T :: struct { n: int; b: [5000000000]u8; }\nK :: T.{n = 1};\nmain :: () { i := 1; b := K.b[i]; }", false,
+         1996488704, 2147483648, 2013265920, "2:1"},
+        {"T :: struct { n: int; b: [5000000000]u8; }\nK :: T.{};\nmain :: () { i := 1; b := K.b[i]; }", false,
+         1996488704, 2147483648, 2013265920, "2:1"},
+        {"T :: struct { n: int; b: [5000000000]u8; }\nV: []T = .[.{n = 1}];\nmain :: () { V[0].n = 2; }", false,
+         1996488704, 2147483648, 2013265920, "2:10"},
+        {"table: [1996488705]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 0, "1:1"},
+        {"a: [900000000]u8;\nb: [1100000000]u8;\nmain :: () { a[0] = 2; }", false, 1996488704, 0, 0, "2:1"},
+        {"table: [1996488704]u8; main :: () { table[0] = 2; }", false, 0, 0, 0, ""},
+        {"table: [2013265920]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 0, "1:1"},
+        {"table: [2013265921]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 2013265920, "1:1"},
+        {"table: [5000000000]u8; main :: () { table[0] = 2; }", true, 0, 0, 0, ""},
+        {"take :: (p: *u8) #foreign libc;\nunused: [3000000000]u8;\ntable: [2500000000]u8;\n"
+         "main :: () { take(*table[0]); }",
+         true, 1996488704, 0, 2013265920, "3:1"},
+        // memcpy is C's name, so LLVM gives the variable another.
+        {"take :: (p: *u8) #foreign libc;\nmemcpy: [5000000000]u8;\nmain :: () { memcpy[0] = 1; take(*memcpy[0]); }",
+         true, 1996488704, 0, 2013265920, "2:1"},
+    };
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    const char *path = ".build/llvm-too-big.o";
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            if (!target_is_built((Target)t)) continue;
+            s64 limit = t == TARGET_WINDOWS_X64 ? cases[i].windows
+                        : t == TARGET_LINUX_X64 ? cases[i].linux_x64
+                                                : cases[i].macos;
+            remove(path);
+            String error = {};
+            Diagnostics d = {};
+            Ir_Module *m = lower_source(&a, cases[i].source, (Target)t);
+            CHECK_EQ(llvm_emit_object(m, (Target)t, str(path), cases[i].optimize, &a, &error, nullptr, &d),
+                     limit == 0);
+            CHECK_EQ(os_file_exists(str(path)), limit == 0);
+            String expected = {}, reported = {};
+            if (limit) {
+                expected = string_printf(&a, "the program and its variables take more than %lld bytes, the most %s",
+                                         (long long)limit,
+                                         t == TARGET_WINDOWS_X64 ? "Windows runs"
+                                         : t == TARGET_LINUX_X64 ? "its code can reach"
+                                                                 : "macOS runs");
+                reported = string_printf(&a, "%s: " STR_FMT "\n", cases[i].at, STR_ARG(expected));
+            }
+            CHECK_STR(error, string_cstr(&a, expected));
+            CHECK_STR(messages(&a, &d), string_cstr(&a, reported));
+            diag_free(&d);
+        }
+    }
+    remove(path);
+    arena_free(&a);
+}
+
+TEST(llvm_says_a_program_too_big_where_it_can) {
+    // At the largest of the variables with a place that the program still
+    // has, one the compiler makes having none; but nowhere, only in the
+    // message, when they're less than half of the limit: a C library's are
+    // the rest (spec 9.4).
+    static const struct {
+        s64 size, removed;  // of the variable on line 2, and of one the optimiser removed, on line 1
+        s64 unnamed;        // of a string's bytes, which have no place
+        const char *at;
+    } cases[] = {
+        {1000, 0, 0, ""},
+        {1000, 2000000000, 0, ""},
+        {900000000, 2000000000, 0, ""},
+        {1500000000, 2000000000, 0, "2:1"},
+        {2000000000, 0, 0, "2:1"},
+        {900000000, 0, 1100000000, "2:1"},
+    };
+    Arena a = arena_make();
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        Ir_Module m = {};
+        Ir_Global removed = {};
+        removed.size = cases[i].removed;
+        removed.pos = {0, 1, 1};
+        removed.is_removed = true;
+        array_add(&m.globals, removed);
+        Ir_Global table = {};
+        table.size = cases[i].size;
+        table.pos = {0, 2, 1};
+        array_add(&m.globals, table);
+        Ir_Global unnamed = {};
+        unnamed.size = cases[i].unnamed;
+        array_add(&m.globals, unnamed);
+        Diagnostics d = {};
+        String error = {}, expected = {};
+        llvm_say_too_big(&m, TARGET_WINDOWS_X64, &a, &error, &d);
+        CHECK_STR(error, "the program and its variables take more than 1996488704 bytes, the most Windows runs");
+        if (*cases[i].at) expected = string_printf(&a, "%s: " STR_FMT "\n", cases[i].at, STR_ARG(error));
+        CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+        diag_free(&d);
+        array_free(&m.globals);
+    }
+    arena_free(&a);
+}
+
+TEST(llvm_sums_the_data_on_each_side_of_the_code) {
+    // On Linux a program's constants and its variables with a first value
+    // don't count together (spec 9.4): the linker puts the code between
+    // them, and it reaches as far to either side. A constant that holds an
+    // address lies with the variables there, and a zeroed variable counts
+    // with neither. On Windows and macOS all of them count together. Only
+    // summed: the object would be written, gigabytes of it. Nothing but the
+    // target the sum is told is macOS's, so every host sums for it.
+    static const struct {
+        const char *source;
+        bool linux_x64;  // whether it's more than the limit there, as it is on the others
+    } cases[] = {
+        {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; table: T = .{n = 1};\n"
+         "main :: () { i := 1; table.b[i] = K.b[i]; }",
+         false},
+        {"T :: struct { s: string; b: [1200000000]u8; } K :: T.{s = \"a\"}; table: T = .{s = \"a\"};\n"
+         "main :: () { i := 1; table.b[i] = K.b[i]; }",
+         true},
+        {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; L :: T.{n = 2};\n"
+         "main :: () { i := 1; b := K.b[i] + L.b[i]; }",
+         true},
+        {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; big: [1200000000]u8; after: int;\n"
+         "main :: () { i := 1; big[i] = K.b[i]; after = 1; }",
+         false},
+    };
+    Arena a = arena_make();
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            Target built = target_is_built((Target)t) ? (Target)t : target_host();
+            Backend b = {};
+            String error = {};
+            Ir_Module *m = lower_source(&a, cases[i].source, built);
+            CHECK(backend_build(&b, m, built, false, &a, &error));
+            b.target = (Target)t;
+            CHECK_EQ(data_size(&b, m) > target_memory_limit((Target)t), t != TARGET_LINUX_X64 || cases[i].linux_x64);
+            backend_free(&b);
+        }
+    }
+    arena_free(&a);
+}
+
+TEST(llvm_refuses_a_frame_too_big) {
+    // A frame of 2 GiB, but for 128 bytes, or more, in which LLVM's code is
+    // wrong (spec 9.4), on every system, and no object is left: a
+    // variable's, several variables' together, a C procedure's argument's,
+    // or, optimised, that of a procedure another is inlined into. One the
+    // optimiser needs no memory for is fine. It's reported at the largest
+    // of the procedure's variables, or at its name when most of the frame is
+    // that of others inlined into it. With Preload, whose unused procedures
+    // the optimiser removes: LLVM may put a function it makes where one of
+    // them was.
+    static const struct {
+        const char *source;
+        bool optimize;
+        const char *procedure;  // null: it's written
+        const char *at;         // the error's line and column
+    } cases[] = {
+        {"main :: () { x: [2147483392]u8 = ---; x[0] = 1; }", false, nullptr, ""},
+        {"main :: () { x: [2147483520]u8 = ---; x[0] = 1; }", false, "main", "1:14"},  // less than 2 GiB
+        {"main :: () { x: [2147483647]u8 = ---; x[0] = 1; }", false, "main", "1:14"},
+        {"main :: () { x: [1099511627776]u8 = ---; x[0] = 1; }", false, "main", "1:14"},
+        {"main :: () { x: [1000000000]u8 = ---;\ny: [1200000000]u8 = ---; x[0] = y[0]; }", false, "main", "2:1"},
+        {"T :: struct { n: int; b: [5000000000]u8; } take :: (t: T) #foreign libc; p: *T;\n"
+         "main :: () { take(p.*); }",
+         false, "main", "2:14"},
+        // A parameter C passes by value has no position of its own.
+        {"T :: struct { n: int; b: [3000000000]u8; }\n"
+         "f :: (t: T) -> int #c_call { k: [10]u8; k[0] = 1; return t.n; } main :: () { }",
+         false, "f", "2:1"},
+        {"main :: () { x: [3000000000]u8 = ---; x[0] = 1; }", true, nullptr, ""},
+        {"take :: (p: *u8) #foreign libc; other :: () { x: [1100000000]u8 = ---; take(*x[0]); }\n"
+         "main :: () { x: [1100000000]u8 = ---; take(*x[0]); other(); take(*x[0]); }",
+         true, "main", "2:14"},
+        {"take :: (p: *u8) #foreign libc; other :: () { x: [1400000000]u8 = ---; take(*x[0]); }\n"
+         "main :: () { x: [800000000]u8 = ---; take(*x[0]); other(); take(*x[0]); }",
+         true, "main", "2:1"},
+        // memset is C's name, so LLVM gives it another, and a new function
+        // when the optimiser drops its unused argument.
+        {"take :: (p: *u8) #foreign libc;\n"
+         "memset :: (i: int) { x: [3000000000]u8 = ---; take(*x[0]); if x[1] > 5 { memset(i - 1); } }\n"
+         "main :: () { memset(5); memset(6); }",
+         true, "memset", "2:22"},
+    };
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    const char *path = ".build/llvm-frame-too-big.o";
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            if (!target_is_built((Target)t)) continue;
+            remove(path);
+            String error = {};
+            Diagnostics d = {};
+            Ir_Module *m = lower_with_preload(&a, cases[i].source, (Target)t);
+            bool ok = !cases[i].procedure;
+            CHECK_EQ(llvm_emit_object(m, (Target)t, str(path), cases[i].optimize, &a, &error, nullptr, &d), ok);
+            CHECK_EQ(os_file_exists(str(path)), ok);
+            String expected = {}, reported = {};
+            if (!ok) {
+                expected = string_printf(&a, "'%s' needs more than 2147483520 bytes of stack for its variables, the "
+                                             "most a procedure can have", cases[i].procedure);
+                reported = string_printf(&a, "%s: " STR_FMT "\n", cases[i].at, STR_ARG(expected));
+            }
+            CHECK_STR(error, string_cstr(&a, expected));
+            CHECK_STR(messages(&a, &d), string_cstr(&a, reported));
+            diag_free(&d);
+        }
+    }
+    // Each of two procedures has its error, on Linux too, where LLVM refuses
+    // the module for both: it holds no argument of 4 GiB.
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
+        String error = {};
+        Diagnostics d = {};
+        Ir_Module *m = lower_source(&a,
+                                    "T :: struct { n: int; b: [5000000000]u8; } take :: (t: T) #foreign libc; p: *T;\n"
+                                    "other :: () { take(p.*); }\n"
+                                    "main :: () { take(p.*); other(); }",
+                                    (Target)t);
+        CHECK(!llvm_emit_object(m, (Target)t, str(path), false, &a, &error, nullptr, &d));
+        CHECK_STR(messages(&a, &d),
+                  "2:15: 'other' needs more than 2147483520 bytes of stack for its variables, the most a procedure "
+                  "can have\n"
+                  "3:14: 'main' needs more than 2147483520 bytes of stack for its variables, the most a procedure "
+                  "can have\n");
+        diag_free(&d);
+    }
+    remove(path);
+    arena_free(&a);
+}
+
+TEST(llvm_names_the_function_whose_frame_is_too_big) {
+    // LLVM's text says it last, after the source file's path, which may hold
+    // the same words. A function the optimiser made under a name of its own,
+    // as one renamed stands for here, is no procedure's: the error says that
+    // name, and has no place.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    String object = str(".build/llvm-frame-named.o");
+    for (int renamed = 0; renamed < 2; renamed++) {
+        Backend b = {};
+        String error = {}, said = {};
+        Ir_Module *m = lower_file(&a, "stack frame size ( in function 'q'/x.rig",
+                                  "apply :: () { x: [3000000000]u8 = ---; x[0] = 1; } main :: () { apply(); }", true);
+        CHECK(backend_build(&b, m, target_host(), false, &a, &error));
+        const char *name = renamed ? "apply.specialized.1" : "apply";
+        LLVMSetValueName2(LLVMGetNamedFunction(b.module, "apply"), name, strlen(name));
+        limit_frames(&b);
+        Diagnostics d = {};
+        Emission emission = {&b, m, &said, &d};
+        LLVMContextSetDiagnosticHandler(b.context, take_diagnostic, &emission);
+        char *message = nullptr;
+        CHECK(!LLVMTargetMachineEmitToFile(b.machine, b.module, (char *)string_cstr(&a, object), LLVMObjectFile,
+                                           &message));
+        if (message) LLVMDisposeMessage(message);
+        String expected = string_printf(&a, "'%s' needs more than 2147483520 bytes of stack for its variables, the "
+                                            "most a procedure can have", name);
+        CHECK_STR(said, string_cstr(&a, expected));
+        String reported = renamed ? String{} : string_printf(&a, "1:15: " STR_FMT "\n", STR_ARG(expected));
+        CHECK_STR(messages(&a, &d), string_cstr(&a, reported));
+        diag_free(&d);
+        backend_free(&b);
+    }
+    os_remove_tree(object);
+    arena_free(&a);
+}
+
+TEST(llvm_says_what_it_doesnt_know_in_llvms_words) {
+    // Of what LLVM says while it writes the object, only a frame's size is
+    // Rig's to say. Any other error must fail the build, as LLVM's own
+    // result is a success after one, and any other warning is printed:
+    // here those of a call to a function marked never to be called, which
+    // end as a frame's does, with a function's name.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    String object = str(".build/llvm-said.o");
+    for (int warning = 0; warning < 2; warning++) {
+        Backend b = {};
+        String error = {}, said = {};
+        Ir_Module *m = lower_source(&a, "gone :: () #foreign libc; main :: () { gone(); }");
+        CHECK(backend_build(&b, m, target_host(), false, &a, &error));
+        add_string_attribute(b.context, LLVMGetNamedFunction(b.module, "gone"),
+                             warning ? "dontcall-warn" : "dontcall-error", "never in function 'main'");
+        Diagnostics d = {};
+        Emission emission = {&b, m, &said, &d};
+        LLVMContextSetDiagnosticHandler(b.context, take_diagnostic, &emission);
+        bool failed = false;
+        String printed = said_on_stderr(&a, str(".build/llvm-said.txt"), [&]() {
+            char *message = nullptr;
+            failed = LLVMTargetMachineEmitToFile(b.machine, b.module, (char *)string_cstr(&a, object),
+                                                 LLVMObjectFile, &message);
+            if (message) LLVMDisposeMessage(message);
+        });
+        CHECK(!failed);
+        CHECK_STR(said, warning ? "" : "call to gone marked \"dontcall-error\": never in function 'main'");
+        CHECK_STR(printed,
+                  warning ? "warning: call to gone marked \"dontcall-warn\": never in function 'main'\n" : "");
+        CHECK_EQ(d.error_count, 0);
+        diag_free(&d);
+        backend_free(&b);
+    }
+    os_remove_tree(object);
+    arena_free(&a);
+}
+
+TEST(llvm_says_which_file_it_cant_write) {
+    // A build prints the message as it is, so it names the file, which
+    // LLVM's own leaves out: "cannot write 'PATH': no such file or directory".
+    Arena a = arena_make();
+    String error = {};
+    CHECK(!llvm_emit_object(lower_tokens(&a, HELLO), target_host(), str("no-such-directory/never.o"), false, &a,
+                            &error));
+    const char *start = "cannot write 'no-such-directory/never.o': ";
+    CHECK(starts_with(error, start) && error.count > (s64)strlen(start));
     arena_free(&a);
 }
 
@@ -1092,9 +1422,10 @@ TEST(llvm_byte_global_layouts) {
 TEST(llvm_big_global_holds_no_zeros) {
     // A global's zeros are never in the compiler's memory: a terabyte with no
     // value is a zeroinitializer (the program's .bss), lowered from the
-    // source and built into an object for both targets; a value's bytes
-    // stop at its last field given, and a long tail of zeros after them is
-    // a zeroinitializer of its own; a short tail is written out with them.
+    // source and built into an object, but only for Linux, as no program that
+    // large runs elsewhere (spec 9.4); a value's bytes stop at its last field
+    // given, and a long tail of zeros after them is a zeroinitializer of its
+    // own; a short tail is written out with them.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "big : [1099511627776]u8;\n"
@@ -1120,9 +1451,9 @@ TEST(llvm_big_global_holds_no_zeros) {
         CHECK(contains(text, "@short_tail = internal global [16 x i8] "
                              "c\"\\01\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\", align 8"));
         String error = {};
-        bool ok = llvm_emit_object(m, (Target)t, str(paths[t]), false, &a, &error);
-        CHECK(ok);
-        if (!ok) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
+        bool runs = t == TARGET_LINUX_X64;
+        CHECK_EQ(llvm_emit_object(m, (Target)t, str(paths[t]), false, &a, &error), runs);
+        CHECK_EQ(error.count == 0, runs);
     }
     arena_free(&a);
 }

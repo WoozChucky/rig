@@ -5566,6 +5566,7 @@ static s32 add_global_array(Lowering *l, Type *array, Ast *value, bool writable)
     g.is_read_only = !writable;
     g.size = array->size;
     g.align = (u32)array->align;
+    g.pos = value->pos;
     global_value(l, &g, array, value, writable);
     array_add(&l->module->globals, g);
     return (s32)(l->module->globals.count - 1);
@@ -5574,10 +5575,11 @@ static s32 add_global_array(Lowering *l, Type *array, Ast *value, bool writable)
 // The read-only global, const.N, of `node` (a data constant or a #run),
 // whose value of type t is `value`: has_layout and is_read_only, t's size
 // and alignment, the value's bytes and relocations (global_value, not
-// writable), no rig_type. Made the first time, the same after (by
-// pointer_key in constant_globals); its index.
-static s32 read_only_global(Lowering *l, const void *node, Type *t, Ast *value) {
-    String key = pointer_key(&node);
+// writable), node's position, no rig_type. Made the first time, the same
+// after (by pointer_key in constant_globals); its index.
+static s32 read_only_global(Lowering *l, Ast *node, Type *t, Ast *value) {
+    const void *pointer = node;
+    String key = pointer_key(&pointer);
     s32 *found = table_get(&l->constant_globals, key);
     if (found) return *found;
     Ir_Global g = {};
@@ -5587,6 +5589,7 @@ static s32 read_only_global(Lowering *l, const void *node, Type *t, Ast *value) 
     g.is_read_only = true;
     g.size = t->size;
     g.align = (u32)t->align;
+    g.pos = node->pos;
     global_value(l, &g, t, value, false);  // may add str.N and const.N globals first
     array_add(&l->module->globals, g);
     s32 global = (s32)(l->module->globals.count - 1);
@@ -6395,6 +6398,8 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     // demand may run while the checker has one set.
     String outer_context = l->diag->context;
     l->diag->context = source->instance ? source->instance->context : String{};
+    l->proc->message_name = source->name;  // these two for the backend's errors in it
+    l->proc->context = l->diag->context;
     // Where the body's context comes from (spec 7.10): main and a run's
     // procedure start with the default one, even a main marked #c_call, and
     // so does rig test's displaced main (Ast_Proc.is_displaced_main), which

@@ -1,7 +1,7 @@
 // test_library.cpp: finding a library's files (spec 7.6, 10.6), and reading
 // what Rig needs of them: a DLL's export table, the .def text an import
-// library is made from, whether a .lib is an import library, and an ELF
-// file's SONAME (library.h). Each rule is tested on both hosts, by the
+// library is made from, whether a .lib is an import library, an ELF
+// file's SONAME, and a linked program's size in memory (library.h). Each rule is tested on both hosts, by the
 // Library_Host it's given, over files the tests write under
 // .build/tests/library/NAME/; the DLLs, archives and ELF files they read are
 // made here, byte by byte, so no tool of either system is needed but where
@@ -1227,5 +1227,68 @@ TEST(elf_soname_reads) {
     CHECK(elf_soname(&a, cut, &soname, &named));
     CHECK_STR(soname, "");
     CHECK(!named);
+    arena_free(&a);
+}
+
+// The headers of a Windows program that takes `size` bytes of memory.
+static String make_test_pe_program(Arena *a, u32 size) {
+    u8 *b = arena_new_array<u8>(a, 0x200);
+    memcpy(b, "MZ", 2);
+    put_le(b + 0x3C, 0x80, 4);  // where the PE header is
+    memcpy(b + 0x80, "PE", 2);
+    put_le(b + 0x80 + 80, size, 4);
+    return {b, 0x200};
+}
+
+// The headers of a macOS program that takes `size` bytes of memory: the
+// segments of one ld64.lld linked on a Mac, __PAGEZERO's 4 GiB first,
+// __DATA as large as that takes, with another load command among them.
+static String make_test_macho_program(Arena *a, u64 size) {
+    const u64 start = (u64)1 << 32;
+    const struct { const char *name; u64 address, size; } segments[] = {
+        {"__PAGEZERO", 0, start},
+        {"__TEXT", start, 0x30000},
+        {"__DATA_CONST", start + 0x30000, 0x4000},
+        {"", 0, 0},  // an LC_UUID
+        {"__DATA", start + 0x34000, size - 0x34000 - 0x4750},
+        {"__LINKEDIT", start + size - 0x4750, 0x4750},
+    };
+    u8 *b = arena_new_array<u8>(a, 32 + 5 * 72 + 24);
+    put_le(b + 0, 0xFEEDFACF, 4);   // MH_MAGIC_64
+    put_le(b + 4, 0x0100000C, 4);   // CPU_TYPE_ARM64
+    put_le(b + 12, 2, 4);           // MH_EXECUTE
+    put_le(b + 16, 6, 4);
+    put_le(b + 20, 5 * 72 + 24, 4);  // sizeofcmds
+    u8 *at = b + 32;
+    for (const auto &segment : segments) {
+        bool uuid = !*segment.name;
+        put_le(at, uuid ? 0x1B : 0x19, 4);  // LC_UUID, LC_SEGMENT_64
+        put_le(at + 4, uuid ? 24 : 72, 4);
+        if (!uuid) {
+            memcpy(at + 8, segment.name, strlen(segment.name));
+            put_le(at + 24, segment.address, 8);
+            put_le(at + 32, segment.size, 8);
+        }
+        at += uuid ? 24 : 72;
+    }
+    return {b, at - b};
+}
+
+TEST(program_image_size_of_a_windows_and_a_macos_program) {
+    // What a program takes in memory, from its headers alone (spec 9.4). A
+    // file that's neither, or whose headers are cut short, says nothing.
+    Arena a = arena_make();
+    CHECK_EQ(program_image_size(make_test_pe_program(&a, 0x77001000)), 0x77001000);
+    CHECK_EQ(program_image_size(make_test_pe_program(&a, 0xfffff000)), 0xfffff000);
+    CHECK_EQ(program_image_size(make_test_macho_program(&a, 0x78044750)), 0x78044750);  // the Mac's
+    CHECK_EQ(program_image_size(make_test_macho_program(&a, 5000003584)), 5000003584);  // past 4 GiB
+    String pe = make_test_pe_program(&a, 0x10000), macho = make_test_macho_program(&a, 0x40000);
+    for (s64 n = 0; n < 0x80 + 84; n++) CHECK_EQ(program_image_size(string_slice(pe, 0, n)), 0);
+    for (s64 n = 0; n < macho.count - 32; n++) CHECK_EQ(program_image_size(string_slice(macho, 0, n)), 0);
+    memcpy((u8 *)pe.data + 0x80, "NE", 2);  // a 16-bit Windows program's
+    CHECK_EQ(program_image_size(pe), 0);
+    put_le((u8 *)macho.data + 36, 0, 4);  // a command of no size
+    CHECK_EQ(program_image_size(macho), 0);
+    CHECK_EQ(program_image_size(make_test_elf(&a, "libgreet.so.3")), 0);
     arena_free(&a);
 }

@@ -4,7 +4,9 @@
 // dynamic (choose_linking, spec 7.6), copies them next to the program
 // (copy_libraries) and, on Windows, makes their import libraries
 // (link_windows.cpp's make_import_library), and how it refuses a file it
-// would write over another (program_writes, written_clash, spec 7.9, 10.1).
+// would write over another (program_writes, written_clash, spec 7.9, 10.1),
+// and how it tells that a linked program takes too much memory (outgrown,
+// spec 9.4).
 // The rest of rig build is tested end to end, by bin/run-tests. unit.cpp
 // includes this after test_library.cpp, whose DLLs, import libraries and ELF
 // files made byte by byte these tests write as a library's files.
@@ -12,9 +14,9 @@
 #include "test.h"
 
 #ifdef _WIN32
-#include <io.h>  // _chmod, for copy_libraries_onto_itself; _dup and _dup2, for test_line_said
+#include <io.h>  // _chmod, for copy_libraries_onto_itself
 #else
-#include <unistd.h>  // dup and dup2, for test_line_said; symlink and link, for written_clash_*
+#include <unistd.h>  // symlink and link, for written_clash_*
 #endif
 #include <sys/stat.h>  // chmod, _S_IREAD
 
@@ -1771,36 +1773,12 @@ static int test_line_status(const char **words, s64 count) {
 
 #define TEST_LINE_STATUS(...) ([]() { const char *words[] = {__VA_ARGS__}; return test_line_status(words, sizeof words / sizeof *words); }())
 
-// What test_line_status(words) writes to stderr, read back from a file that
-// stands in for it while it runs, so none of it reaches bin/unit-tests' own
-// output; its status in *status.
+// What test_line_status(words) writes to stderr (said_on_stderr); its status
+// in *status.
 static String test_line_said(Arena *a, const char **words, s64 count, int *status) {
     String dir = driver_test_directory(a, "rig_test_line");
     String path = string_printf(a, STR_FMT "/stderr.txt", STR_ARG(dir));
-    fflush(stderr);
-#ifdef _WIN32
-    int saved = _dup(_fileno(stderr));
-    FILE *file = fopen(string_cstr(a, path), "wb");
-    CHECK(saved >= 0 && file);
-    _dup2(_fileno(file), _fileno(stderr));
-    *status = test_line_status(words, count);
-    fflush(stderr);
-    _dup2(saved, _fileno(stderr));
-    _close(saved);
-#else
-    int saved = dup(fileno(stderr));
-    FILE *file = fopen(string_cstr(a, path), "wb");
-    CHECK(saved >= 0 && file);
-    dup2(fileno(file), fileno(stderr));
-    *status = test_line_status(words, count);
-    fflush(stderr);
-    dup2(saved, fileno(stderr));
-    close(saved);
-#endif
-    fclose(file);
-    String text = {};
-    CHECK(os_read_file(a, path, &text));
-    return text;
+    return said_on_stderr(a, path, [&]() { *status = test_line_status(words, count); });
 }
 
 TEST(rig_test_usage) {
@@ -1827,5 +1805,31 @@ TEST(rig_test_usage) {
     const char *quiet[] = {"--quiet", "main.rig"};
     CHECK_STR(test_line_said(&a, quiet, 2, &status), "rig: error: rig test takes no --quiet\n");
     CHECK(status == 2 && usage_calls == 0);
+    arena_free(&a);
+}
+
+TEST(a_linked_program_that_outgrew_its_system) {
+    // What only the linker tells (spec 9.4): the size in memory of a Windows
+    // or a macOS program, a C object's variables included, which its file
+    // says; and on Linux, that code can't reach a variable.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "outgrown");
+    String path = string_printf(&a, STR_FMT "/program", STR_ARG(dir));
+    const Target targets[] = {TARGET_WINDOWS_X64, TARGET_MACOS_ARM64};
+    for (Target t : targets) {
+        for (s64 past = 0; past <= 0x4000; past += 0x4000) {
+            s64 size = target_memory_limit(t) + past;
+            driver_test_write(&a, dir, "program", t == TARGET_WINDOWS_X64 ? make_test_pe_program(&a, (u32)size)
+                                                                          : make_test_macho_program(&a, (u64)size));
+            CHECK_EQ(outgrown(&a, t, path, true, {}), past > 0);
+            CHECK(!outgrown(&a, TARGET_LINUX_X64, path, true, {}));
+        }
+    }
+    CHECK(!outgrown(&a, TARGET_WINDOWS_X64, string_printf(&a, STR_FMT "/none", STR_ARG(dir)), true, {}));
+
+    CHECK(outgrown(&a, TARGET_LINUX_X64, {}, false,
+                   str("ld.lld: error: a.o:(function main): relocation R_X86_64_PC32 out of range: 2147526838")));
+    CHECK(!outgrown(&a, TARGET_LINUX_X64, {}, false, str("ld.lld: error: undefined symbol: gone")));
+    CHECK(!outgrown(&a, TARGET_LINUX_X64, {}, false, str("ld.lld: error: cannot open out of range/a.o: none")));
     arena_free(&a);
 }

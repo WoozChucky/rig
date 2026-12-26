@@ -1,0 +1,52 @@
+// A procedure's stack frame can't be larger than 2147483520 bytes (spec 9.4):
+// said once for each procedure, when the program is built, at the largest
+// thing its frame holds, a variable or what a statement needs memory for.
+// rig check, which makes no code, has nothing to say.
+#import "Basic";
+
+Huge :: struct { count: int; bytes: [3000000000]u8; }
+
+one :: () { x: [4294967296]u8; x[0] = 1; }
+
+// None of them is too big alone.
+sum :: () {
+    a: [700000000]u8 = ---;
+    b: [900000000]u8 = ---;
+    c: [800000000]u8 = ---;
+    a[0] = b[0] + c[0];
+}
+
+// Its caller's memory holds the result, h too.
+made :: () -> Huge { h: Huge = ---; return h; }
+result :: () -> int { n := 1; return n + made().count; }
+
+taken :: (h: Huge) -> int { return h.count; }
+argument :: (p: *Huge) -> int { return taken(p.*); }
+literal :: (n: int) -> int { return taken(.{count = n}); }
+
+shown :: (a: Any) { }
+any :: () { shown(made()); }
+
+// In an instance, followed by its chain.
+inner :: ($N: int, v: $T) { x: [N]T = ---; x[0] = v; }
+outer :: (v: $T) { inner(3000000000, v); }
+
+// An operator is named by its parameters' types, an instance's too (7.13).
+V :: struct { n: int; }
+operator + :: (a: V, b: V) -> V { x: [3000000000]u8 = ---; x[0] = 1; return a; }
+operator + :: (a: V, b: $T) -> V { x: [3000000000]u8 = ---; x[0] = 1; return a; }
+add_all :: (v: V) { w := v + v; w = v + 1; }
+
+// Not one, though its name starts as an operator's.
+operator_sum :: (v: $T) { x: [3000000000]T = ---; x[0] = v; }
+
+// A pointer to one is fine.
+fine :: (p: *Huge) -> *Huge { q := p; return q; }
+
+main :: () {
+    one();
+    sum();
+    outer(cast(u8) 1);
+    add_all(.{});
+    operator_sum(cast(u8) 1);
+}

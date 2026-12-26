@@ -116,6 +116,14 @@ static HANDLE open_to_read(Arena *a, String path) {
     return file;
 }
 
+void *os_zeroed_pages(u64 size) {
+    return VirtualAlloc(nullptr, (SIZE_T)size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+}
+
+void os_free_pages(void *pages) {
+    VirtualFree(pages, 0, MEM_RELEASE);
+}
+
 bool os_read_file(Arena *a, String path, String *out) {
     HANDLE file = open_to_read(a, path);
     if (file == INVALID_HANDLE_VALUE) return false;

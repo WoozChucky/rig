@@ -1,0 +1,15 @@
+filled.rig:4:1: error: the program and its variables take more than 1996488704 bytes, the most Windows runs
+    table: Table = .{count = 1};
+    ^
+constant.rig:3:1: error: the program and its variables take more than 1996488704 bytes, the most Windows runs
+    TABLE :: Table.{count = 1};
+    ^
+zeroed.rig:2:1: error: the program and its variables take more than 1996488704 bytes, the most Windows runs
+    table: [5000000000]u8;
+    ^
+many.rig:3:1: error: the program and its variables take more than 1996488704 bytes, the most Windows runs
+    two: [1900000000]u8;
+    ^
+image.rig:4:1: error: the program and its variables take more than 1996488704 bytes, the most Windows runs
+    table: [LIMIT - 200000]u8;
+    ^

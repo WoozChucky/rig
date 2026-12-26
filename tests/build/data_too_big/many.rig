@@ -1,0 +1,7 @@
+// None of them is too big alone.
+one: [1800000000]u8;
+two: [1900000000]u8;
+three: [1700000000]u8;
+after: int;
+
+main :: () { one[0] = 1; two[0] = 1; three[0] = 1; after = 1; }

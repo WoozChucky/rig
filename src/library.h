@@ -2,7 +2,8 @@
 // reads of them to link it: a DLL's export table, for the import library
 // Rig makes of it on Windows; whether a .lib is a static library or a
 // DLL's import library; and a Linux shared object's SONAME, the name a
-// program asks the loader for.
+// program asks the loader for. And of a program linked with it, how much
+// memory it takes.
 //
 // `raylib :: #library "lib/raylib";` is lib/raylib.lib or lib/raylib.dll
 // on Windows, lib/libraylib.a or lib/libraylib.so on Linux;
@@ -182,3 +183,9 @@ bool elf_soname(Arena *a, String bytes, String *soname, bool *named);
 // or a universal file with an arm64 one, or when its header, load commands
 // or slice run past the end. Never reads past `bytes`.
 bool macho_install_name(Arena *a, String bytes, String *name, bool *named);
+
+// How many bytes of memory a program takes, its code, variables and
+// constants, whose file starts with `bytes`, its headers at least: a Windows
+// program's (PE) or a 64-bit Mach-O's; 0 when it's neither, or its headers
+// run past the end. Never reads past `bytes`.
+s64 program_image_size(String bytes);

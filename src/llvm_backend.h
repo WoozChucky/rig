@@ -47,6 +47,38 @@ const char *target_triple(Target t);
 // default for arm64-apple-macosx).
 const char *target_cpu(Target t);
 
+// How large a program for target t can be, in bytes (spec 9.4): on Windows
+// and macOS all it takes in memory, its code, its variables and its
+// constants together; on Linux how far its code reaches, so it may take
+// more:
+// - Windows starts no program whose image is larger than 0x77000000 bytes,
+//   a little under the 2 GiB its file format allows.
+// - macOS puts a program up to 80 MiB past 0x100000000, as it chooses at
+//   each start, and the libraries every program needs at 0x180000000: one
+//   that doesn't fit in between aborts as it starts. That's 2 GiB, less 128
+//   MiB for where it starts. Measured on macOS 26, not documented.
+// - On Linux, code reaches a variable, and the C library through a table
+//   the linker puts after the initialised variables, by a signed 32-bit
+//   distance. It reaches the constants, before it, as far the other way. A
+//   zeroed variable that starts within reach may end past it: its elements'
+//   addresses are worked out in 64 bits.
+s64 target_memory_limit(Target t);
+
+// The most bytes a procedure's stack frame can have, on every system. In a
+// larger one LLVM's x86-64 code is wrong: where a variable is further from
+// the frame pointer than a signed 32-bit offset tells, x[i] is compiled as
+// x[0]. 128 less than those 2 GiB, which LLVM leaves out of the size of a
+// frame that uses the red zone, the bytes below the stack pointer.
+const s64 FRAME_MAX_SIZE = ((s64)1 << 31) - 128;
+
+// Says that m's program takes more than target_memory_limit(t): "the
+// program and its variables take more than 1996488704 bytes, the most
+// Windows runs", at the largest of its variables and constants, those the
+// optimiser removed left out (Ir_Global.is_removed). In *error, and to `d`
+// when it's given, but not when they take less than half of that: a C
+// object's variables do then, and no place in the source is at fault.
+void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnostics *d);
+
 // The LLVM module as text (LLVMPrintModuleToString), optimised when
 // `optimize` is set. False with `error` set when it doesn't verify or, with
 // optimize, when LLVM refuses the optimisation pipeline; and when its C
@@ -75,8 +107,22 @@ struct Llvm_Times {
 // Writes an object file (COFF on Windows, ELF on Linux) for the CPU x86-64,
 // optimised when `optimize` is set. False with `error` set when the module
 // doesn't verify, when LLVM refuses the optimisation pipeline (with
-// optimize), when LLVM can't write the file, or when the module was
-// lowered for another target than t, as llvm_ir_text says. When `times`
+// optimize), when LLVM can't write the file ("cannot write 'PATH':
+// permission denied") or its code, with LLVM's words, or when the module
+// was lowered for another target than t, as llvm_ir_text says. When `times`
 // is given, it gets the time each part took, a part that wasn't reached 0.
+//
+// False too for a program that couldn't run (spec 9.4):
+// - When the variables and constants still there once it's optimised, those
+//   that count on t, take more than target_memory_limit (llvm_say_too_big).
+//   Nothing is written then.
+// - When a procedure's frame is larger than FRAME_MAX_SIZE: "'main' needs
+//   more than 2147483520 bytes of stack for its variables, the most a
+//   procedure can have", at the largest of them, or at the procedure's name
+//   when most of the frame is that of procedures inlined into it. It's said
+//   for each such procedure, *error holding the last, and the object is
+//   removed.
+// Each is reported to `d` too, when it's given and the place is known, the
+// second followed by an instance's chain.
 bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena *a, String *error,
-                      Llvm_Times *times = nullptr);
+                      Llvm_Times *times = nullptr, Diagnostics *d = nullptr);

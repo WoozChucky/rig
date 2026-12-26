@@ -1,0 +1,5 @@
+before: int;
+table: [5000000000]u8;
+after: int;
+
+main :: () { table[0] = 1; after = 1; }
