@@ -6395,6 +6395,7 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     // demand may run while the checker has one set.
     String outer_context = l->diag->context;
     l->diag->context = source->instance ? source->instance->context : String{};
+    l->proc->context = l->diag->context;  // for the backend's errors in it
     // Where the body's context comes from (spec 7.10): main and a run's
     // procedure start with the default one, even a main marked #c_call, and
     // so does rig test's displaced main (Ast_Proc.is_displaced_main), which

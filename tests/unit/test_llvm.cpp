@@ -182,6 +182,61 @@ TEST(llvm_emit_object_gives_its_parts_times) {
     arena_free(&a);
 }
 
+TEST(llvm_refuses_a_frame_too_big) {
+    // A frame of 2 GiB, but for 128 bytes, or more, in which LLVM's code is
+    // wrong (spec 9.4), on every system, and no object is left: a
+    // variable's, several variables' together, a C procedure's argument's,
+    // or, optimised, that of a procedure another is inlined into. One the
+    // optimiser needs no memory for is fine. With Preload, whose unused
+    // procedures the optimiser removes: LLVM may put a function it makes
+    // where one of them was.
+    static const struct {
+        const char *source;
+        bool optimize;
+        const char *procedure;  // null: it's written
+    } cases[] = {
+        {"main :: () { x: [2147483000]u8 = ---; x[0] = 1; }", false, nullptr},
+        {"main :: () { x: [2147483647]u8 = ---; x[0] = 1; }", false, "main"},
+        {"main :: () { x: [1099511627776]u8 = ---; x[0] = 1; }", false, "main"},
+        {"main :: () { x: [1100000000]u8 = ---; y: [1100000000]u8 = ---; x[0] = y[0]; }", false, "main"},
+        {"T :: struct { n: int; b: [5000000000]u8; } take :: (t: T) #foreign libc; p: *T;\n"
+         "main :: () { take(p.*); }",
+         false, "main"},
+        {"main :: () { x: [3000000000]u8 = ---; x[0] = 1; }", true, nullptr},
+        {"take :: (p: *u8) #foreign libc; other :: () { x: [1100000000]u8 = ---; take(*x[0]); }\n"
+         "main :: () { x: [1100000000]u8 = ---; take(*x[0]); other(); take(*x[0]); }",
+         true, "main"},
+        // memset is C's name, so LLVM gives it another, and a new function
+        // when the optimiser drops its unused argument.
+        {"take :: (p: *u8) #foreign libc;\n"
+         "memset :: (i: int) { x: [3000000000]u8 = ---; take(*x[0]); if x[1] > 5 { memset(i - 1); } }\n"
+         "main :: () { memset(5); memset(6); }",
+         true, "memset"},
+    };
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    const char *path = ".build/llvm-frame-too-big.o";
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            if (!target_is_built((Target)t)) continue;
+            remove(path);
+            String error = {};
+            Ir_Module *m = lower_with_preload(&a, cases[i].source, (Target)t);
+            bool ok = !cases[i].procedure;
+            CHECK_EQ(llvm_emit_object(m, (Target)t, str(path), cases[i].optimize, &a, &error), ok);
+            CHECK_EQ(os_file_exists(str(path)), ok);
+            String expected = {};
+            if (!ok) {
+                expected = string_printf(&a, "'%s' needs more than 2147483520 bytes of stack for its variables, the "
+                                             "most a procedure can have", cases[i].procedure);
+            }
+            CHECK_STR(error, string_cstr(&a, expected));
+        }
+    }
+    remove(path);
+    arena_free(&a);
+}
+
 TEST(llvm_reports_a_module_that_doesnt_verify) {
     // An IR the lowering never makes: a procedure returning i32 whose ret
     // gives nothing. Both entry points refuse it with LLVM's reason. The

@@ -661,6 +661,8 @@ struct Ir_Proc {
     String debug_scope;        // the namespace a debugger names it in (spec 10.7): its module's name,
                                // so cdb's json::skip_spaces and the interpreter's frames' Basic::assert;
                                // empty for the program's and Preload's, and the compiler's own
+    String context;            // an instance's chain (Ast_Instance.context), for an error the backend
+                               // finds in it; empty for any other procedure
 };
 
 // A C library a foreign procedure names (#foreign raylib, spec 7.6), as

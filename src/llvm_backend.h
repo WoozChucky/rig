@@ -47,6 +47,33 @@ const char *target_triple(Target t);
 // default for arm64-apple-macosx).
 const char *target_cpu(Target t);
 
+// The most bytes a program for target t can take in memory, its code, its
+// variables and its constants together; more, and it's built but can't run
+// (spec 9.4):
+// - Windows starts no program whose image is larger than 0x77000000 bytes,
+//   a little under the 2 GiB its file format allows.
+// - On Linux, code reaches a variable, and the C library through a table
+//   the linker puts after the initialised variables, by a signed 32-bit
+//   distance. A zeroed variable that starts within reach may end past it:
+//   its elements' addresses are worked out in 64 bits.
+// - On macOS, by a distance of up to 4 GiB (ADRP's).
+s64 target_memory_limit(Target t);
+
+// The most bytes a procedure's stack frame can have, on every system. In a
+// larger one LLVM's x86-64 code is wrong: where a variable is further from
+// the frame pointer than a signed 32-bit offset tells, x[i] is compiled as
+// x[0]. 128 less than those 2 GiB, which LLVM leaves out of the size of a
+// frame that uses the red zone, the bytes below the stack pointer.
+const s64 FRAME_MAX_SIZE = ((s64)1 << 31) - 128;
+
+// Says that m's program takes more than target_memory_limit(t): "the
+// program and its variables take more than 1996488704 bytes, the most
+// Windows runs", at the largest of its variables and constants. In *error,
+// and to `d` when it's given, but not when they take less than half of
+// that: a C object's variables do then, and no place in the source is at
+// fault.
+void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnostics *d);
+
 // The LLVM module as text (LLVMPrintModuleToString), optimised when
 // `optimize` is set. False with `error` set when it doesn't verify or, with
 // optimize, when LLVM refuses the optimisation pipeline; and when its C
@@ -78,5 +105,13 @@ struct Llvm_Times {
 // optimize), when LLVM can't write the file, or when the module was
 // lowered for another target than t, as llvm_ir_text says. When `times`
 // is given, it gets the time each part took, a part that wasn't reached 0.
+//
+// False too, and no object is left, when a procedure's frame is larger than
+// FRAME_MAX_SIZE (spec 9.4): "'main' needs more than 2147483520 bytes of
+// stack for its variables, the most a procedure can have", at the largest
+// of them, or at the procedure's name when most of the frame is that of
+// procedures inlined into it. It's reported to `d` too, one for each such
+// procedure and followed by an instance's chain, when `d` is given and the
+// procedure is known.
 bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena *a, String *error,
-                      Llvm_Times *times = nullptr);
+                      Llvm_Times *times = nullptr, Diagnostics *d = nullptr);

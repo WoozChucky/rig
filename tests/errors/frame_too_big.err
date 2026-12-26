@@ -1,0 +1,23 @@
+tests/errors/frame_too_big.rig:9:13: error: 'one' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+    one :: () { x: [4294967296]u8; x[0] = 1; }
+                ^
+tests/errors/frame_too_big.rig:14:5: error: 'sum' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+        b: [900000000]u8 = ---;
+        ^
+tests/errors/frame_too_big.rig:21:31: error: 'result' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+    result :: () -> int { n := 1; return n + made().count; }
+                                  ^
+tests/errors/frame_too_big.rig:24:33: error: 'argument' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+    argument :: (p: *Huge) -> int { return taken(p.*); }
+                                    ^
+tests/errors/frame_too_big.rig:25:30: error: 'literal' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+    literal :: (n: int) -> int { return taken(.{count = n}); }
+                                 ^
+tests/errors/frame_too_big.rig:28:13: error: 'any' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+    any :: () { shown(made()); }
+                ^
+tests/errors/frame_too_big.rig:31:29: error: 'inner' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+    inner :: ($N: int, v: $T) { x: [N]T = ---; x[0] = v; }
+                                ^
+    in 'inner' with N = 3000000000, T = u8, called at tests/errors/frame_too_big.rig:32:20
+    in 'outer' with T = u8, called at tests/errors/frame_too_big.rig:40:5

@@ -129,6 +129,8 @@ struct Backend {
                               // [..]T's allocator member (spec 10.7); null without Preload (a
                               // compile-time module, which can lack it even with Preload,
                               // never comes here)
+    String *names;            // each procedure's name in LLVM, by IR index: its own, but where LLVM
+                              // changed it, as one called memset; empty for one with no body
 };
 
 static LLVMTypeRef llvm_type(LLVMContextRef c, Ir_Type t) {
@@ -2481,6 +2483,7 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
     if (optimize || module_has(m, IR_COPY) || module_has(m, IR_ZERO)) declare_memory_functions(b);
     declare_stack_probe(b);
     LLVMValueRef *functions = arena_new_array<LLVMValueRef>(a, m->procs.count ? m->procs.count : 1);
+    b->names = arena_new_array<String>(a, m->procs.count ? m->procs.count : 1);
     declare_foreign_functions(b, m, a, functions);
 
     // The globals in two passes: every one made first, with its type, then,
@@ -2567,6 +2570,9 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
         Ir_Proc *p = m->procs[i];
         if (p->is_foreign || p->is_compiler) continue;
         functions[i] = LLVMAddFunction(b->module, string_cstr(a, p->name), function_type(c, p, a));
+        size_t length = 0;
+        const char *name = LLVMGetValueName2(functions[i], &length);
+        b->names[i] = string_copy(a, String{(const u8 *)name, (s64)length});
         if (!p->is_export) LLVMSetLinkage(functions[i], LLVMInternalLinkage);
         mark_definition(b, functions[i]);
         mark_extensions(b, p, functions[i], false);
@@ -2654,15 +2660,143 @@ bool llvm_ir_text(Arena *a, Ir_Module *m, Target t, String *text, String *error,
     return ok;
 }
 
+s64 target_memory_limit(Target t) {
+    switch (t) {
+    case TARGET_WINDOWS_X64: return 0x77000000;
+    case TARGET_LINUX_X64: return (s64)1 << 31;
+    case TARGET_MACOS_ARM64: return (s64)1 << 32;
+    }
+    RIG_ASSERT(!"unknown target");
+    return 0;
+}
+
+void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnostics *d) {
+    Ir_Global *largest = nullptr;
+    s64 total = 0;
+    for (s64 i = 0; i < m->globals.count; i++) {
+        Ir_Global *g = &m->globals[i];
+        total += g->size;
+        if (g->pos.line > 0 && (!largest || g->size > largest->size)) largest = g;
+    }
+    *error = string_printf(a, "the program and its variables take more than %lld bytes, the most %s",
+                           (long long)target_memory_limit(t),
+                           t == TARGET_WINDOWS_X64 ? "Windows runs" : "its code can reach");
+    if (d && largest && total > target_memory_limit(t) / 2) diag_error(d, largest->pos, STR_FMT, STR_ARG(*error));
+}
+
+// What LLVM says while it writes the object goes here (take_diagnostic).
+struct Emission {
+    Backend *b;
+    Ir_Module *m;
+    String *error;  // set when the object is no good
+    Diagnostics *d;
+};
+
+// The bytes p's own variables and temporaries take, and in *at the largest's
+// position: p's own when none has one. A scalar's few are left out.
+static u64 locals_size(Ir_Proc *p, Position *at) {
+    *at = p->pos;
+    u64 largest = 0, total = 0;
+    for (s64 k = 0; k < p->blocks.count; k++) {
+        Ir_Block *block = p->blocks[k];
+        for (s64 n = 0; n < block->instrs.count; n++) {
+            Ir_Instr *instr = &block->instrs[n];
+            if (instr->op != IR_LOCAL || instr->type != IR_VOID) continue;
+            total += instr->constant;
+            if (instr->constant <= largest || instr->pos.line == 0) continue;
+            largest = instr->constant;
+            *at = instr->pos;
+        }
+    }
+    return total;
+}
+
+// Says that the frame of `function`, as LLVM names it, is larger than
+// FRAME_MAX_SIZE (llvm_emit_object). p is its procedure; null, and said
+// with no place, for a function the optimiser made under a name of its own.
+static void say_frame_too_big(Emission *e, Ir_Proc *p, String function) {
+    Position at = {};
+    if (p && locals_size(p, &at) < FRAME_MAX_SIZE / 2) at = p->pos;  // most of it is inlined procedures'
+    // An instance's types, big(T = u8), are left to its chain.
+    String name = p && p->source_name.count ? p->source_name : function;
+    for (s64 i = 0; i < name.count; i++) {
+        if (name.data[i] == '(') name.count = i;
+    }
+    *e->error = string_printf(e->b->arena,
+                              "'" STR_FMT "' needs more than %lld bytes of stack for its variables, the most a "
+                              "procedure can have",
+                              STR_ARG(name), (long long)FRAME_MAX_SIZE);
+    if (!e->d || !p) return;
+    e->d->context = p->context;
+    diag_error(e->d, at, STR_FMT, STR_ARG(*e->error));
+    e->d->context = {};
+}
+
+// LLVM's handler of its own messages while the object is written. One is
+// ours: "FILE:LINE:0: stack frame size (4294967368) exceeds limit
+// (2147483520) in function 'main'", a warning LLVM gives for the function
+// attribute "warn-stack-size" (limit_frames), once it knows the frame, its
+// own spills and an outgoing call's arguments included. The C API gives
+// only its text, whose last name is the function's. The procedure is found
+// by that name (Backend.names), not by its LLVM function: when the
+// optimiser drops an argument, it puts a new function in its place, with
+// its name, and the new one may be where another, removed, was. Any other
+// error fails the build with LLVM's words, and any other warning is
+// printed, as LLVM would without a handler.
+static void take_diagnostic(LLVMDiagnosticInfoRef info, void *data) {
+    Emission *e = (Emission *)data;
+    LLVMDiagnosticSeverity severity = LLVMGetDiagInfoSeverity(info);
+    if (severity != LLVMDSError && severity != LLVMDSWarning) return;
+    String text = take_message(e->b->arena, LLVMGetDiagInfoDescription(info));
+    const char *in = " in function '";
+    const char *at = strstr(string_cstr(e->b->arena, text), "stack frame size (");
+    const char *name = at ? strstr(at, in) : nullptr;
+    if (name) {
+        name += strlen(in);
+        String function = {(const u8 *)name, (s64)strlen(name) - 1};  // its closing quote left out
+        Ir_Proc *p = nullptr;
+        for (s64 i = 0; i < e->m->procs.count; i++) {
+            if (string_eq(e->b->names[i], function)) p = e->m->procs[i];
+        }
+        say_frame_too_big(e, p, function);
+    } else if (severity == LLVMDSError) {
+        *e->error = text;
+    } else {
+        fprintf(stderr, "warning: " STR_FMT "\n", STR_ARG(text));
+    }
+}
+
+// Has LLVM say which definitions' frames are larger than FRAME_MAX_SIZE
+// (take_diagnostic). Given just before the object is written, so that the
+// optimiser and llvm_ir_text never see it.
+static void limit_frames(Backend *b) {
+    const char *limit = string_cstr(b->arena, string_printf(b->arena, "%lld", (long long)FRAME_MAX_SIZE));
+    for (LLVMValueRef f = LLVMGetFirstFunction(b->module); f; f = LLVMGetNextFunction(f)) {
+        if (!LLVMIsDeclaration(f)) add_string_attribute(b->context, f, "warn-stack-size", limit);
+    }
+}
+
 // backend_prepare's two steps, then the object file, the clock read around
 // each (Llvm_Times); a step not reached takes no time.
 bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena *a, String *error,
-                      Llvm_Times *times) {
+                      Llvm_Times *times, Diagnostics *d) {
     Llvm_Times taken = {};
     Backend b = {};
     s64 start = os_nanoseconds();
     bool ok = backend_build(&b, m, t, optimize, a, error);
     taken.module = os_nanoseconds() - start;
+    String said = {};
+    Emission emission = {&b, m, &said, d};
+    if (!ok && strstr(string_cstr(a, *error), "huge 'byval' arguments are unsupported")) {
+        // On Linux, a struct of 4 GiB or more passed as C does, which no
+        // LLVM module may hold: the callers' frames are too large for it.
+        for (s64 i = 0; i < m->procs.count; i++) {
+            Position at;
+            Ir_Proc *p = m->procs[i];
+            if (locals_size(p, &at) > (u64)FRAME_MAX_SIZE) say_frame_too_big(&emission, p, p->name);
+        }
+        if (said.count) *error = said;
+    }
     if (ok && optimize) {
         start = os_nanoseconds();
         ok = run_passes(&b, a, error);
@@ -2671,6 +2805,8 @@ bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena 
     if (ok) {
         start = os_nanoseconds();
         char *message = nullptr;
+        limit_frames(&b);
+        LLVMContextSetDiagnosticHandler(b.context, take_diagnostic, &emission);
         // LLVM takes a char *, though it doesn't change the name.
         if (LLVMTargetMachineEmitToFile(b.machine, b.module, (char *)string_cstr(a, path), LLVMObjectFile,
                                         &message)) {
@@ -2678,6 +2814,11 @@ bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena 
             ok = false;
         } else if (message) {
             LLVMDisposeMessage(message);
+        }
+        if (said.count) {
+            os_remove_tree(path);
+            *error = said;
+            ok = false;
         }
         taken.object = os_nanoseconds() - start;
     }

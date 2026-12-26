@@ -986,12 +986,14 @@ static bool make_executable_directory(String executable) {
 // choose_linking chose them, Windows' import libraries made in
 // objects/imports; the dynamic ones it ships are then copied next to the
 // executable (copy_libraries). Returns the exit code. Lowering's errors are
-// printed as diagnostics, and nothing is written; the rest are said as
-// "rig: error: ...", a copy that failed with `workspace` before it, empty
-// for rig build's program, "workspace 'NAME': " for a workspace's, as a
-// build program's workspaces may each copy libraries. c->times gets LLVM's
-// parts' times (Llvm_Times) and linking's, the copies' included, added to
-// choosing's, and says it was lowered, and optimised when it was.
+// printed as diagnostics, and nothing is written; those of a program that
+// takes more memory than it can (llvm_emit_object) are too, and leave no
+// executable. The rest are said as "rig: error: ...", a copy that
+// failed with `workspace` before it, empty for rig build's program,
+// "workspace 'NAME': " for a workspace's, as a build program's workspaces
+// may each copy libraries. c->times gets LLVM's parts' times (Llvm_Times)
+// and linking's, the copies' included, added to choosing's, and says it was
+// lowered, and optimised when it was.
 //
 // The executable's directory is made (make_executable_directory) once the
 // program has lowered, so a build with errors makes none, and before
@@ -1024,12 +1026,17 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
     }
     String error = {};
     Llvm_Times llvm = {};
-    bool emitted = llvm_emit_object(module, target, object, optimize, a, &error, &llvm);
+    s64 errors = c->d.error_count;
+    bool emitted = llvm_emit_object(module, target, object, optimize, a, &error, &llvm, &c->d);
     c->times.lowered = true;
     c->times.optimised = optimize;
     c->times.phases[PHASE_LLVM_MODULE] = llvm.module;
     c->times.phases[PHASE_OPTIMISING] = llvm.optimising;
     c->times.phases[PHASE_OBJECT] = llvm.object;
+    if (c->d.error_count > errors) {
+        compilation_print(c);
+        return 1;
+    }
     if (!emitted) {
         // LLVM's message is the system's alone ("permission denied"); the
         // path says which file.
