@@ -491,13 +491,8 @@ static void lsp_check_parent_gone(int) {
 
 // Takes the death signal, on a thread of its own, when the working thread
 // blocks it, as a #run's C may: the main thread blocks every signal while it
-// waits (os_run_on_stack), so rig lsp-check would run on for nobody. The
-// other signals are the #run's, so this thread blocks them.
+// waits (os_run_on_stack), so rig lsp-check would run on for nobody.
 static void lsp_check_take_death_signal(void *) {
-    sigset_t others;
-    sigfillset(&others);
-    sigdelset(&others, SIGTERM);
-    pthread_sigmask(SIG_SETMASK, &others, nullptr);
     for (;;) pause();
 }
 
@@ -532,10 +527,18 @@ bool lsp_check_stdio(Lsp_Check_Out **out) {
     struct sigaction gone = {};
     gone.sa_handler = lsp_check_parent_gone;
     sigemptyset(&gone.sa_mask);
-    if (sigaction(SIGTERM, &gone, nullptr) != 0 || !lsp_thread_start(lsp_check_take_death_signal, nullptr) ||
-        !os_signal_when_parent_ends(SIGTERM)) {
-        return false;
-    }
+    if (sigaction(SIGTERM, &gone, nullptr) != 0) return false;
+    // The other signals are the #run's, so the thread that takes this one,
+    // and macOS's that waits for the parent's end, block them. A thread
+    // starts with its creator's mask: they are blocked here first, as one
+    // that blocked them itself could take a signal before it did.
+    sigset_t others, before;
+    sigfillset(&others);
+    sigdelset(&others, SIGTERM);
+    pthread_sigmask(SIG_SETMASK, &others, &before);
+    bool told = lsp_thread_start(lsp_check_take_death_signal, nullptr) && os_signal_when_parent_ends(SIGTERM);
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    if (!told) return false;
     // An orphan's new parent is init, or a subreaper, so not always 1.
     if (getppid() != server) {
         errno = ESRCH;

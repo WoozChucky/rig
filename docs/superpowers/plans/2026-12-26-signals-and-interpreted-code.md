@@ -51,7 +51,7 @@
 
 - **Every signal, not a list.** `sigfillset` leaves out the two signals glibc keeps for itself, so `setuid` works. A default action ends every thread, whichever one takes the signal, so stopping rig needs nothing more.
 - **After a run, the signals blocked are the ones blocked before it** (`os_put_back_signals`, in `interp_run`), for Fact 5. The mask is noted already when a run starts, for `os_leave_c_call`. One noted mask is enough, as no run starts inside another: the Compiler module's procedures only record a workspace, whose runs come after the build program's. It also mends what `rig test`'s program inherits.
-- **`rig lsp-check` has a thread that blocks everything but SIGTERM,** and takes it when the working thread doesn't (Fact 6). It waits in `pause`, and only `rig lsp-check` has it.
+- **`rig lsp-check` has a thread that blocks everything but SIGTERM,** and takes it when the working thread doesn't (Fact 6). It waits in `pause`, and only `rig lsp-check` has it. The signals are blocked before it is made, as in `os_run_on_stack`: a thread that blocks them itself takes one that comes before it does. macOS's thread that waits for the server's end is made there too, so it blocks the same.
 - **While a `#run` blocks SIGINT and goes on, Ctrl+C waits,** as in the built program. SIGQUIT (Ctrl+\) or SIGKILL still end it, unless it blocks SIGQUIT too. See Settled, at the end.
 - **The interpreted half of `interrupted_read_test` changes.** It expected "the line" of spec 10.8, because the alarm came on the main thread. Now it comes in the program's `read`, and a handler that is a Rig procedure fails the run there. That would depend on the moment the alarm comes, so interpreted the handler is C's `abs`, and Basic must read again and give the whole output.
 - **Not taken: forwarding signals from the main thread** (`sigwait` there, then `pthread_kill`): it loses the default actions and who sent the signal, and is more code.
@@ -63,7 +63,6 @@
 - A signal still waiting, blocked, when a run ends is delivered then, and may end rig. The built program would have ended without it.
 - `os_end_with` blocks every signal while it writes its one line. If nobody reads a full stderr pipe, Ctrl+C no longer ends that write (from reading the code).
 - A `#run` that leaves a timer firing, whose handler `sigaction` installed without `SA_RESTART`, can cost rig output when the pipe that takes it is full: C's stream drops what a write cut short by the signal was given. With such a timer every 0.2 ms and a reader 0.7 s late, 64 KiB of 250,152 bytes of diagnostics came out; on main, where the timer interrupts the waiting thread, all of them. A built program's own `printf` loses output the same way, and `signal`'s handlers restart the write.
-- On macOS, `rig lsp-check`'s thread that waits for the server's end blocks nothing, so POSIX lets it take a `#run`'s signal. Not changed, as it can't be tried here.
 
 ## Review Focus
 
@@ -89,9 +88,9 @@
 
 **Files:** src/lsp_os_linux.cpp (`lsp_check_take_death_signal`, new; `lsp_check_stdio`), src/lsp_os.h (comment); tests/unit/unit.cpp (`--lsp-child tell`), tests/unit/test_lsp_os.cpp (comment).
 
-- [x] **Step 1: the test.** `--lsp-child tell` blocks every signal once its grandchild has started, as a `#run`'s C may (not on Windows). `lsp_child_dies_with_the_server` then fails: the child outlives its server.
-- [x] **Step 2: the code.** `lsp_check_stdio` starts the thread with `lsp_thread_start`, after the handler is set and before `os_signal_when_parent_ends`.
-- [x] **Step 3:** `bin/unit-tests lsp_child`: 25 passed. **Commit.**
+- [x] **Step 1: the test.** `--lsp-child tell` blocks every signal once its grandchild has started, as a `#run`'s C may (not on Windows). `lsp_child_dies_with_the_server` then fails: the child outlives its server. `lsp_child_takes_only_the_death_signal`: `--lsp-child signalled` blocks every signal as soon as `lsp_check_stdio` returns, and sends itself SIGUSR1, then SIGTERM, which must be what ends it. With a thread that blocks the signals itself it failed 198 times of 200.
+- [x] **Step 2: the code.** `lsp_check_stdio` starts the thread with `lsp_thread_start`, every signal but SIGTERM blocked, after the handler is set and before `os_signal_when_parent_ends`; then it puts its own mask back.
+- [x] **Step 3:** `bin/unit-tests lsp_child`: 26 passed. **Commit.**
 
 ### Task 3: The spec, and everything
 

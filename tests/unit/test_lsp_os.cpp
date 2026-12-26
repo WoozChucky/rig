@@ -617,6 +617,25 @@ TEST(lsp_child_dies_with_the_server) {
     check_child_dies_with_its_runner("lsp_child_dies_with_the_server", nullptr);
 }
 
+#ifndef _WIN32
+TEST(lsp_child_takes_only_the_death_signal) {
+    // The thread that takes rig lsp-check's death signal starts with the
+    // others blocked (lsp_check_stdio): the child sends itself a SIGUSR1,
+    // which its own thread blocks and so should wait, most likely before
+    // the new thread has run at all, and then the death signal, whose
+    // handler kills the child's group. A thread that blocked nothing for a
+    // moment would take the SIGUSR1 there, and the child would die of it.
+    Arena a = arena_make();
+    Array<String> argv = child_argv(&a, "signalled");
+    Process_Result result = {};
+    String why = {};
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 10000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK_EQ(result.exit_code, 128 + SIGKILL);
+    array_free(&argv);
+    arena_free(&a);
+}
+#endif
+
 #ifdef _WIN32
 TEST(timed_child_dies_with_its_runner) {
     // The same child run with a time limit (os_run_merged's, as bin/unit-tests

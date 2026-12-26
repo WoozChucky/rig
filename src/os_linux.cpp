@@ -1519,8 +1519,8 @@ void os_end_with(const char *message) {
 // the work going on while it flushes, racing the flush and printing past
 // the kill. So a signal sent with kill, to the whole process, comes here on
 // that thread too, as os_run_on_stack's waiting thread blocks every
-// signal. (On macOS, os_wait_for_parent_end's thread, in a process that
-// has one, doesn't, and may take it.) A fault inside the flush ends the
+// signal, and those of rig lsp-check that wait for its server's end every
+// one but SIGTERM (lsp_check_stdio). A fault inside the flush ends the
 // process with the default action. The default action is put back here too:
 // POSIX leaves it to the system whether SA_RESETHAND does so for SIGILL,
 // and macOS doesn't, so the SIGILL raised here would come back to this

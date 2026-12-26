@@ -383,6 +383,10 @@ static int helper_mode(int argc, char **argv) {
         //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
         //             on stdout, exit 0 (test_os.cpp's os_run_for runs it
         //             too);
+        //   signalled  (Linux) as rig lsp-check starts, then, at once,
+        //             every signal blocked, as a #run's C may block them,
+        //             and a SIGUSR1 and a SIGTERM sent to itself: the
+        //             second should end it, and its group;
         //   index DIR [MS]  the index the test wrote for the program: MS
         //             milliseconds (none without it), then DIR/NAME.json
         //             on stdout and DIR/NAME.err, when there is one, on
@@ -513,6 +517,18 @@ static int helper_mode(int argc, char **argv) {
             printf("SIGPIPE %s, %s\n", sigismember(&mask, SIGPIPE) ? "blocked" : "not blocked",
                    action.sa_handler == SIG_IGN ? "ignored" : action.sa_handler == SIG_DFL ? "default" : "handled");
             return 0;
+        }
+        if (strcmp(mode, "signalled") == 0) {
+            if (!lsp_check_stdio(&kept)) {
+                fprintf(stderr, "can't set stdout aside: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
+                return 1;
+            }
+            sigset_t all;
+            sigfillset(&all);
+            pthread_sigmask(SIG_BLOCK, &all, nullptr);
+            kill(getpid(), SIGUSR1);
+            kill(getpid(), SIGTERM);
+            for (;;) pause();
         }
 #endif
         fprintf(stderr, "unknown --lsp-child mode %s\n", mode);
