@@ -2692,29 +2692,41 @@ void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnosti
 
 // The bytes of m's variables and constants that count against
 // target_memory_limit, those still in LLVM's module; the others it marks
-// (Ir_Global.is_removed). On Windows all of them count together. Elsewhere
-// only those with a place in the file, as the zeroed variables come after
-// everything else (see target_memory_limit), and only those on one side of
-// the code, the side with more of them: Linux' linker puts the constants
-// before the code and the variables after it, each with a reach of its own.
-// A constant that holds an address is after it too, among what the system
-// may fill in as the program starts.
+// (Ir_Global.is_removed):
+// - On Windows all of them count together.
+// - On Linux only those with a place in the file, as the zeroed variables
+//   come after everything else, and the linker says when code can't reach
+//   one (see target_memory_limit); and only those on one side of the code,
+//   the side with more of them: the linker puts the constants before the
+//   code and the variables after it, each with a reach of its own. A
+//   constant that holds an address is after it too, among what the system
+//   may fill in as the program starts.
+// - On macOS all with a place in the file, as the constants come after the
+//   code too, and then the zeroed ones, in the order they were made, up to
+//   where the last that's used starts: the linker says nothing when code
+//   can't reach one, up to 16 GiB, and the program would use other memory.
+//   The code's own size isn't known yet, and is left out.
 static s64 data_size(Backend *b, Ir_Module *m) {
     LLVMTargetDataRef layout = LLVMGetModuleDataLayout(b->module);
     s64 before = 0, after = 0;
+    s64 zeroed = 0, last_start = 0;  // the zeroed ones' so far, and those before the last used
     for (s64 i = 0; i < m->globals.count; i++) {
         String name = b->global_names[i];
         LLVMValueRef global = LLVMGetNamedGlobalWithLength(b->module, (const char *)name.data, (size_t)name.count);
         m->globals[i].is_removed = !global;
         if (!global) continue;
         bool constant = LLVMIsGlobalConstant(global);
-        if (b->target != TARGET_WINDOWS_X64 && !constant && LLVMIsNull(LLVMGetInitializer(global))) continue;
         s64 size = (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(global));
+        if (b->target != TARGET_WINDOWS_X64 && !constant && LLVMIsNull(LLVMGetInitializer(global))) {
+            if (LLVMGetFirstUse(global)) last_start = zeroed;
+            zeroed += size;
+            continue;
+        }
         if (constant && !m->globals[i].relocs.count) before += size;
         else after += size;
     }
-    if (b->target == TARGET_WINDOWS_X64) return before + after;
-    return before > after ? before : after;
+    if (b->target == TARGET_LINUX_X64) return before > after ? before : after;
+    return before + after + last_start;
 }
 
 // What LLVM says while it writes the object goes here (take_diagnostic).

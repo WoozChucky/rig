@@ -34,7 +34,7 @@
 6. A variable used *after* 2 GiB of zeroed ones can't be reached. The linker fails with `relocation R_X86_64_PC32 out of range`, a page of its words, and exit 1. `#import "Basic"` has such variables, so the issue's 3 GB global fails there and runs without it.
 7. **More than 2 GiB of initialised data links and doesn't run.** The table C calls go through comes after `.data`, and the linker doesn't check that distance: at 0x90000000 it exits with 0 and the program crashes at its first C call, at 0x70000000 it runs. So none can depend on it. Such data is also written whole to the object and the executable: a `struct { n: int; b: [1000000000000]u8; }` with `n = 1` asks for a terabyte of disk. Constants don't add to it: they come before the code, which reaches 2 GiB either way, so 1.2 GB of each runs. Those that hold an address are after it, with the variables.
 
-**macOS (arm64), from documentation only.** `ADRP` reaches 4 GiB either way, and the linker says `is out of range` past it.
+**macOS (arm64), from documentation, and from its linker run on Linux.** `ADRP` reaches 4 GiB either way. The linker, `ld64.lld` 23.1.5, says `is out of range` only from 16 GiB: past 4 it links, with exit 0, code that uses another address. It puts the constants after the code, then the initialised variables, then the zeroed ones. So `data_size` adds them all there, the zeroed ones up to where the last that's used starts.
 
 **Frames, every system**
 
@@ -101,6 +101,7 @@
 - On Linux, constants or initialised data just under 2 GiB (less than the code's own size) may still be past reach. The linker then says so and it's this error, but for C's call table (Fact 7), whose distance it doesn't check.
 - In an optimised program a frame's error may be at a variable the optimiser removed: LLVM says the frame's size, not what is left in it. For the program's own size only the globals LLVM still has count, and are where the error may be.
 - `expected.macos.err` and the number for macOS come from documentation. No Mac ran them.
+- On macOS, a C object's variables that come after 4 GiB of the program's zeroed ones, and a last variable that starts less than the code's own size under 4 GiB, are past reach with no message: the linker checks neither.
 - On Linux and macOS, when a program's variables are more than half of the limit and a path in the linker's output holds `out of range: `, any error of the linker's is taken for this one. The build fails all the same.
 - A Windows image refused once it's linked leaves its object file and the PDB the linker wrote, a few hundred KB, as a later build overwrites them.
 

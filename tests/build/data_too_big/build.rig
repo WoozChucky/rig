@@ -8,9 +8,8 @@
     // Known before the object is written, which would be 5 GB.
     build("filled", "filled.rig");
     build("constant", "constant.rig");
-    // Known by its size on Windows; on Linux and macOS a zeroed variable
-    // may be past what code reaches, and only the linker knows that code
-    // needs `after`.
+    // Known by its size on Windows, and on macOS by where `after` starts; on
+    // Linux only the linker says that code can't reach `after`.
     build("zeroed", "zeroed.rig");
     build("many", "many.rig");
     // Its variables fit, but not beside its code: known by the size of the

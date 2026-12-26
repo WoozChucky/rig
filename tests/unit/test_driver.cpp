@@ -1809,9 +1809,9 @@ TEST(rig_test_usage) {
 TEST(a_linked_program_that_outgrew_its_system) {
     // What only the linked program tells (spec 9.4). A Windows program's
     // header says its size in memory, a C object's variables included:
-    // 0x77000000 bytes is the most Windows starts. Elsewhere the linker
-    // says what can't be reached, and it's taken for the program's own
-    // variables only when they're most of it.
+    // 0x77000000 bytes is the most Windows starts. On Linux the linker says
+    // what can't be reached, and it's taken for the program's own variables
+    // only when they're most of it.
     Arena a = arena_make();
     String dir = driver_test_directory(&a, "outgrown");
     u8 image[0x200] = {'M', 'Z'};

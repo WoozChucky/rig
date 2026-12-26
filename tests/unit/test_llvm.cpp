@@ -187,9 +187,9 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
     // code reaches, can't run (spec 9.4): said before a byte is written,
     // `table` with a first value that isn't all zeros being 5 GB of the
     // file, as a constant is even when they are. It's reported at the largest
-    // of them. Elsewhere than on Windows a zeroed variable takes no part in
-    // it: the linker says when one can't be reached. What the optimiser
-    // removes counts nowhere, and isn't where the error is.
+    // of them. Elsewhere than on Windows a zeroed variable that nothing used
+    // comes after may be of any size. What the optimiser removes counts
+    // nowhere, and isn't where the error is.
     static const struct {
         const char *source;
         bool optimize;
@@ -249,17 +249,20 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
 
 TEST(llvm_says_a_program_too_big_where_it_can) {
     // At the largest of the variables with a place that the program still
-    // has; but nowhere, only in the message, when they're less than half of
-    // the limit: a C library's are the rest (spec 9.4).
+    // has, one the compiler makes having none; but nowhere, only in the
+    // message, when they're less than half of the limit: a C library's are
+    // the rest (spec 9.4).
     static const struct {
         s64 size, removed;  // of the variable on line 2, and of one the optimiser removed, on line 1
+        s64 unnamed;        // of a string's bytes, which have no place
         const char *at;
     } cases[] = {
-        {1000, 0, ""},
-        {1000, 2000000000, ""},
-        {900000000, 2000000000, ""},
-        {1500000000, 2000000000, "2:1"},
-        {2000000000, 0, "2:1"},
+        {1000, 0, 0, ""},
+        {1000, 2000000000, 0, ""},
+        {900000000, 2000000000, 0, ""},
+        {1500000000, 2000000000, 0, "2:1"},
+        {2000000000, 0, 0, "2:1"},
+        {900000000, 0, 1100000000, "2:1"},
     };
     Arena a = arena_make();
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
@@ -273,6 +276,9 @@ TEST(llvm_says_a_program_too_big_where_it_can) {
         table.size = cases[i].size;
         table.pos = {0, 2, 1};
         array_add(&m.globals, table);
+        Ir_Global unnamed = {};
+        unnamed.size = cases[i].unnamed;
+        array_add(&m.globals, unnamed);
         Diagnostics d = {};
         String error = {}, expected = {};
         llvm_say_too_big(&m, TARGET_WINDOWS_X64, &a, &error, &d);
@@ -286,11 +292,11 @@ TEST(llvm_says_a_program_too_big_where_it_can) {
 }
 
 TEST(llvm_sums_the_data_on_each_side_of_the_code) {
-    // Elsewhere than on Windows a program's constants and its variables with
-    // a first value don't count together (spec 9.4): Linux' linker puts the
-    // code between them, and it reaches as far to either side. A constant
-    // that holds an address lies with the variables there. Only summed: the
-    // object would be written, gigabytes of it.
+    // On Linux a program's constants and its variables with a first value
+    // don't count together (spec 9.4): the linker puts the code between
+    // them, and it reaches as far to either side. A constant that holds an
+    // address lies with the variables there. On macOS all of these are within
+    // its 4 GiB. Only summed: the object would be written, gigabytes of it.
     static const struct {
         const char *source;
         bool windows, linux_x64, macos;  // whether it's more than the limit
@@ -323,6 +329,48 @@ TEST(llvm_sums_the_data_on_each_side_of_the_code) {
     arena_free(&a);
 }
 
+TEST(llvm_sums_what_macos_code_has_to_reach) {
+    // On macOS the linker says nothing of a variable past the code's reach,
+    // short of 16 GiB, so the sum has the zeroed ones too, up to where the
+    // last that's used starts (spec 9.4): it may end past the reach, as one
+    // that nothing uses may start past it. The constants count with the
+    // variables, as both come after the code there. Nothing but the target
+    // the sum is told is macOS's, so every host runs this.
+    static const struct {
+        const char *source;
+        bool over;  // whether it's more than the limit
+    } cases[] = {
+        {"before: int; table: [5000000000]u8; after: int; main :: () { table[0] = 1; after = 1; before = 2; }", true},
+        {"before: int; table: [5000000000]u8; after: int; main :: () { table[0] = 1; before = 2; }", false},
+        {"before: int; table: [5000000000]u8; main :: () { table[0] = 1; before = 2; }", false},
+        {"a: [1800000000]u8; b: [1900000000]u8; c: [1700000000]u8; d: int;\n"
+         "main :: () { a[0] = 1; b[0] = 1; c[0] = 1; d = 1; }",
+         true},
+        {"a: [1800000000]u8; b: [1900000000]u8; c: [1700000000]u8; main :: () { a[0] = 1; b[0] = 1; c[0] = 1; }",
+         false},
+        {"T :: struct { n: int; b: [1500000000]u8; } K :: T.{n = 1}; t: T = .{n = 1}; a: T; b: int;\n"
+         "main :: () { i := 1; t.b[i] = K.b[i]; a.n = 1; }",
+         false},
+        {"T :: struct { n: int; b: [1500000000]u8; } K :: T.{n = 1}; t: T = .{n = 1}; a: T; b: int;\n"
+         "main :: () { i := 1; t.b[i] = K.b[i]; a.n = 1; b = 1; }",
+         true},
+        {"T :: struct { n: int; b: [2200000000]u8; } K :: T.{n = 1}; t: T = .{n = 1};\n"
+         "main :: () { i := 1; t.b[i] = K.b[i]; }",
+         true},
+    };
+    Arena a = arena_make();
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        Backend b = {};
+        String error = {};
+        Ir_Module *m = lower_source(&a, cases[i].source);
+        CHECK(backend_build(&b, m, target_host(), false, &a, &error));
+        b.target = TARGET_MACOS_ARM64;
+        CHECK_EQ(data_size(&b, m) > target_memory_limit(TARGET_MACOS_ARM64), cases[i].over);
+        backend_free(&b);
+    }
+    arena_free(&a);
+}
+
 TEST(llvm_refuses_a_frame_too_big) {
     // A frame of 2 GiB, but for 128 bytes, or more, in which LLVM's code is
     // wrong (spec 9.4), on every system, and no object is left: a
@@ -339,7 +387,8 @@ TEST(llvm_refuses_a_frame_too_big) {
         const char *procedure;  // null: it's written
         const char *at;         // the error's line and column
     } cases[] = {
-        {"main :: () { x: [2147483000]u8 = ---; x[0] = 1; }", false, nullptr, ""},
+        {"main :: () { x: [2147483392]u8 = ---; x[0] = 1; }", false, nullptr, ""},
+        {"main :: () { x: [2147483520]u8 = ---; x[0] = 1; }", false, "main", "1:14"},  // less than 2 GiB
         {"main :: () { x: [2147483647]u8 = ---; x[0] = 1; }", false, "main", "1:14"},
         {"main :: () { x: [1099511627776]u8 = ---; x[0] = 1; }", false, "main", "1:14"},
         {"main :: () { x: [1000000000]u8 = ---;\ny: [1200000000]u8 = ---; x[0] = y[0]; }", false, "main", "2:1"},
@@ -447,7 +496,8 @@ TEST(llvm_says_what_it_doesnt_know_in_llvms_words) {
     // Of what LLVM says while it writes the object, only a frame's size is
     // Rig's to say. Any other error must fail the build, as LLVM's own
     // result is a success after one, and any other warning is printed:
-    // here those of a call to a function marked never to be called.
+    // here those of a call to a function marked never to be called, which
+    // end as a frame's does, with a function's name.
     Arena a = arena_make();
     os_make_directory(str(".build"));
     String object = str(".build/llvm-said.o");
@@ -457,7 +507,7 @@ TEST(llvm_says_what_it_doesnt_know_in_llvms_words) {
         Ir_Module *m = lower_source(&a, "gone :: () #foreign libc; main :: () { gone(); }");
         CHECK(backend_build(&b, m, target_host(), false, &a, &error));
         add_string_attribute(b.context, LLVMGetNamedFunction(b.module, "gone"),
-                             warning ? "dontcall-warn" : "dontcall-error", "never");
+                             warning ? "dontcall-warn" : "dontcall-error", "never in function 'main'");
         Diagnostics d = {};
         Emission emission = {&b, m, &said, &d};
         LLVMContextSetDiagnosticHandler(b.context, take_diagnostic, &emission);
@@ -469,8 +519,9 @@ TEST(llvm_says_what_it_doesnt_know_in_llvms_words) {
             if (message) LLVMDisposeMessage(message);
         });
         CHECK(!failed);
-        CHECK_STR(said, warning ? "" : "call to gone marked \"dontcall-error\": never");
-        CHECK_STR(printed, warning ? "warning: call to gone marked \"dontcall-warn\": never\n" : "");
+        CHECK_STR(said, warning ? "" : "call to gone marked \"dontcall-error\": never in function 'main'");
+        CHECK_STR(printed,
+                  warning ? "warning: call to gone marked \"dontcall-warn\": never in function 'main'\n" : "");
         CHECK_EQ(d.error_count, 0);
         diag_free(&d);
         backend_free(&b);

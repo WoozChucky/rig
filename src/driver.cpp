@@ -997,15 +997,16 @@ static s64 windows_image_size(String path) {
 }
 
 // Whether the program, linked or not, takes more memory than its target
-// lets one (target_memory_limit), which llvm_emit_object finds only when
-// the program's own variables alone do:
+// lets one (target_memory_limit), where llvm_emit_object couldn't tell from
+// the program's own variables:
 // - A Windows program lld-link wrote says what it takes, its code and any C
 //   objects' variables included.
-// - On Linux and macOS the linker fails with "relocation R_X86_64_PC32 out
-//   of range: 2147526838 is not in ..." when code can't reach a variable,
-//   one after gigabytes of zeroed ones. It says so for a C object's too, so
-//   only when most of the reach is the program's own data is it taken for
-//   the program's.
+// - On Linux the linker fails with "relocation R_X86_64_PC32 out of range:
+//   2147526838 is not in ..." when code can't reach a variable, one after
+//   gigabytes of zeroed ones. It says so for a C object's too, so only when
+//   most of the reach is the program's own data is it taken for the
+//   program's. (On macOS it says so only from 16 GiB, not from the 4 GiB
+//   code reaches, so llvm_emit_object counts the zeroed ones there.)
 static bool outgrown(Arena *a, Ir_Module *m, Target t, String executable, bool linked, String error) {
     if (linked) return t == TARGET_WINDOWS_X64 && windows_image_size(executable) > target_memory_limit(t);
     s64 size = 0;

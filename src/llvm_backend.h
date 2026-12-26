@@ -57,7 +57,8 @@ const char *target_cpu(Target t);
 //   distance. It reaches the constants, before it, as far the other way. A
 //   zeroed variable that starts within reach may end past it: its elements'
 //   addresses are worked out in 64 bits.
-// - On macOS, by a distance of up to 4 GiB (ADRP's).
+// - On macOS, by a distance of up to 4 GiB (ADRP's), and the constants come
+//   after the code too.
 s64 target_memory_limit(Target t);
 
 // The most bytes a procedure's stack frame can have, on every system. In a
