@@ -572,6 +572,7 @@ static const u64 MACHO_MAGIC_64 = 0xFEEDFACF;
 static const u64 MACHO_FAT_MAGIC = 0xCAFEBABE;
 static const u64 MACHO_CPU_ARM64 = 0x0100000C;
 static const u64 MACHO_LC_ID_DYLIB = 0xD;
+static const u64 MACHO_LC_SEGMENT_64 = 0x19;
 
 // The big-endian u32 at `at` in `bytes`, in *value. False past the end.
 static bool file_number_be32(String bytes, u64 at, u64 *value) {
@@ -627,4 +628,32 @@ bool macho_install_name(Arena *a, String bytes, String *name, bool *named) {
         return thin_install_name(a, string_slice(bytes, (s64)offset, (s64)size), name, named);
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// A program's size in memory. A PE's header has it, SizeOfImage, 80 bytes
+// after its "PE\0\0". A Mach-O's is from its __TEXT segment's address to
+// where its last segment ends: an LC_SEGMENT_64 has its segment's name at 8,
+// its address at 24 and its size in memory at 32. The one before __TEXT,
+// __PAGEZERO, only keeps the addresses under 4 GiB unused.
+
+s64 program_image_size(String bytes) {
+    u64 pe_at = 0, magic = 0, count = 0, size = 0;
+    if (file_number(bytes, 0, 2, &magic) && magic == 0x5A4D) {  // "MZ"
+        if (!file_number(bytes, 0x3C, 4, &pe_at) || !file_number(bytes, pe_at, 4, &magic)) return 0;
+        return magic == 0x00004550 && file_number(bytes, pe_at + 80, 4, &size) ? (s64)size : 0;  // "PE\0\0"
+    }
+    if (!file_number(bytes, 0, 4, &magic) || magic != MACHO_MAGIC_64 || !file_number(bytes, 16, 4, &count)) return 0;
+    u64 at = 32, start = 0, end = 0;
+    for (u64 i = 0; i < count; i++) {
+        u64 cmd = 0, cmd_size = 0, address = 0;
+        if (!file_number(bytes, at, 4, &cmd) || !file_number(bytes, at + 4, 4, &cmd_size) || cmd_size < 8) return 0;
+        if (cmd == MACHO_LC_SEGMENT_64) {
+            if (!file_number(bytes, at + 24, 8, &address) || !file_number(bytes, at + 32, 8, &size)) return 0;
+            if (memcmp(bytes.data + at + 8, "__TEXT", 7) == 0) start = address;
+            end = address + size;  // the linker puts them in order
+        }
+        at += cmd_size;
+    }
+    return (s64)(end - start);
 }

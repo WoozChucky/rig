@@ -1,8 +1,9 @@
 // test_llvm.cpp: Rig's IR to LLVM IR and object files: hello world from
 // tokens (issue #10), with the time each part of its object takes (issue
-// #173), then IR built by hand for issues #32 to #37 (integer widths,
-// blocks and branches, the runtime's panic, several results) and #52 (the
-// panic flushing first); C functions declared on Windows under the
+// #173) and the programs and the stack frames too large for one (#438);
+// then IR built by hand for issues #32 to #37 (integer widths, blocks and
+// branches, the runtime's panic, several results) and #52 (the panic
+// flushing first); C functions declared on Windows under the
 // Universal C Runtime's names, the time functions' 64-bit ones (#161) and
 // _hypotf (#148); globals and floats (#32 to #37) and memory (#56); then
 // milestone 2c's line tables (#71), on modules lowered from source, with
@@ -187,9 +188,9 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
     // code reaches, can't run (spec 9.4): said before a byte is written,
     // `table` with a first value that isn't all zeros being 5 GB of the
     // file, as a constant is even when they are. It's reported at the largest
-    // of them. Elsewhere than on Windows a zeroed variable that nothing used
-    // comes after may be of any size. What the optimiser removes counts
-    // nowhere, and isn't where the error is.
+    // of them. On Linux a zeroed variable that nothing used comes after may
+    // be of any size. What the optimiser removes counts nowhere, and isn't
+    // where the error is.
     static const struct {
         const char *source;
         bool optimize;
@@ -197,23 +198,25 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
         const char *at;                 // the error's line and column
     } cases[] = {
         {"T :: struct { n: int; b: [5000000000]u8; }\ntable: T = .{n = 1};\nmain :: () { table.n = 2; }", false,
-         1996488704, 2147483648, 4294967296, "2:1"},
+         1996488704, 2147483648, 2013265920, "2:1"},
         {"T :: struct { n: int; b: [5000000000]u8; }\nK :: T.{n = 1};\nmain :: () { i := 1; b := K.b[i]; }", false,
-         1996488704, 2147483648, 4294967296, "2:1"},
+         1996488704, 2147483648, 2013265920, "2:1"},
         {"T :: struct { n: int; b: [5000000000]u8; }\nK :: T.{};\nmain :: () { i := 1; b := K.b[i]; }", false,
-         1996488704, 2147483648, 4294967296, "2:1"},
+         1996488704, 2147483648, 2013265920, "2:1"},
         {"T :: struct { n: int; b: [5000000000]u8; }\nV: []T = .[.{n = 1}];\nmain :: () { V[0].n = 2; }", false,
-         1996488704, 2147483648, 4294967296, "2:10"},
+         1996488704, 2147483648, 2013265920, "2:10"},
         {"table: [1996488705]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 0, "1:1"},
         {"a: [900000000]u8;\nb: [1100000000]u8;\nmain :: () { a[0] = 2; }", false, 1996488704, 0, 0, "2:1"},
         {"table: [1996488704]u8; main :: () { table[0] = 2; }", false, 0, 0, 0, ""},
+        {"table: [2013265920]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 0, "1:1"},
+        {"table: [2013265921]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 2013265920, "1:1"},
         {"table: [5000000000]u8; main :: () { table[0] = 2; }", true, 0, 0, 0, ""},
         {"take :: (p: *u8) #foreign libc;\nunused: [3000000000]u8;\ntable: [2500000000]u8;\n"
          "main :: () { take(*table[0]); }",
-         true, 1996488704, 0, 0, "3:1"},
+         true, 1996488704, 0, 2013265920, "3:1"},
         // memcpy is C's name, so LLVM gives the variable another.
         {"take :: (p: *u8) #foreign libc;\nmemcpy: [5000000000]u8;\nmain :: () { memcpy[0] = 1; take(*memcpy[0]); }",
-         true, 1996488704, 0, 0, "2:1"},
+         true, 1996488704, 0, 2013265920, "2:1"},
     };
     Arena a = arena_make();
     os_make_directory(str(".build"));
@@ -235,7 +238,9 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
             if (limit) {
                 expected = string_printf(&a, "the program and its variables take more than %lld bytes, the most %s",
                                          (long long)limit,
-                                         t == TARGET_WINDOWS_X64 ? "Windows runs" : "its code can reach");
+                                         t == TARGET_WINDOWS_X64 ? "Windows runs"
+                                         : t == TARGET_LINUX_X64 ? "its code can reach"
+                                                                 : "macOS runs");
                 reported = string_printf(&a, "%s: " STR_FMT "\n", cases[i].at, STR_ARG(expected));
             }
             CHECK_STR(error, string_cstr(&a, expected));
@@ -296,81 +301,38 @@ TEST(llvm_sums_the_data_on_each_side_of_the_code) {
     // don't count together (spec 9.4): the linker puts the code between
     // them, and it reaches as far to either side. A constant that holds an
     // address lies with the variables there, and a zeroed variable counts
-    // with neither. On macOS all of these are within its 4 GiB. Only summed:
-    // the object would be written, gigabytes of it.
+    // with neither. On Windows and macOS all of them count together. Only
+    // summed: the object would be written, gigabytes of it. Nothing but the
+    // target the sum is told is macOS's, so every host sums for it.
     static const struct {
         const char *source;
-        bool windows, linux_x64, macos;  // whether it's more than the limit
+        bool linux_x64;  // whether it's more than the limit there, as it is on the others
     } cases[] = {
         {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; table: T = .{n = 1};\n"
          "main :: () { i := 1; table.b[i] = K.b[i]; }",
-         true, false, false},
+         false},
         {"T :: struct { s: string; b: [1200000000]u8; } K :: T.{s = \"a\"}; table: T = .{s = \"a\"};\n"
          "main :: () { i := 1; table.b[i] = K.b[i]; }",
-         true, true, false},
+         true},
         {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; L :: T.{n = 2};\n"
          "main :: () { i := 1; b := K.b[i] + L.b[i]; }",
-         true, true, false},
+         true},
         {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; big: [1200000000]u8; after: int;\n"
          "main :: () { i := 1; big[i] = K.b[i]; after = 1; }",
-         true, false, false},
+         false},
     };
     Arena a = arena_make();
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
         for (int t = 0; t < TARGET_COUNT; t++) {
-            if (!target_is_built((Target)t)) continue;
-            bool over = t == TARGET_WINDOWS_X64 ? cases[i].windows
-                        : t == TARGET_LINUX_X64 ? cases[i].linux_x64
-                                                : cases[i].macos;
+            Target built = target_is_built((Target)t) ? (Target)t : target_host();
             Backend b = {};
             String error = {};
-            Ir_Module *m = lower_source(&a, cases[i].source, (Target)t);
-            CHECK(backend_build(&b, m, (Target)t, false, &a, &error));
-            CHECK_EQ(data_size(&b, m) > target_memory_limit((Target)t), over);
+            Ir_Module *m = lower_source(&a, cases[i].source, built);
+            CHECK(backend_build(&b, m, built, false, &a, &error));
+            b.target = (Target)t;
+            CHECK_EQ(data_size(&b, m) > target_memory_limit((Target)t), t != TARGET_LINUX_X64 || cases[i].linux_x64);
             backend_free(&b);
         }
-    }
-    arena_free(&a);
-}
-
-TEST(llvm_sums_what_macos_code_has_to_reach) {
-    // On macOS the linker says nothing of a variable past the code's reach,
-    // short of 16 GiB, so the sum has the zeroed ones too, up to where the
-    // last that's used starts (spec 9.4): it may end past the reach, as one
-    // that nothing uses may start past it. The constants count with the
-    // variables, as both come after the code there. Nothing but the target
-    // the sum is told is macOS's, so every host runs this.
-    static const struct {
-        const char *source;
-        bool over;  // whether it's more than the limit
-    } cases[] = {
-        {"before: int; table: [5000000000]u8; after: int; main :: () { table[0] = 1; after = 1; before = 2; }", true},
-        {"before: int; table: [5000000000]u8; after: int; main :: () { table[0] = 1; before = 2; }", false},
-        {"before: int; table: [5000000000]u8; main :: () { table[0] = 1; before = 2; }", false},
-        {"a: [1800000000]u8; b: [1900000000]u8; c: [1700000000]u8; d: int;\n"
-         "main :: () { a[0] = 1; b[0] = 1; c[0] = 1; d = 1; }",
-         true},
-        {"a: [1800000000]u8; b: [1900000000]u8; c: [1700000000]u8; main :: () { a[0] = 1; b[0] = 1; c[0] = 1; }",
-         false},
-        {"T :: struct { n: int; b: [1500000000]u8; } K :: T.{n = 1}; t: T = .{n = 1}; a: T; b: int;\n"
-         "main :: () { i := 1; t.b[i] = K.b[i]; a.n = 1; }",
-         false},
-        {"T :: struct { n: int; b: [1500000000]u8; } K :: T.{n = 1}; t: T = .{n = 1}; a: T; b: int;\n"
-         "main :: () { i := 1; t.b[i] = K.b[i]; a.n = 1; b = 1; }",
-         true},
-        {"T :: struct { n: int; b: [2200000000]u8; } K :: T.{n = 1}; t: T = .{n = 1};\n"
-         "main :: () { i := 1; t.b[i] = K.b[i]; }",
-         true},
-    };
-    Arena a = arena_make();
-    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
-        Backend b = {};
-        String error = {};
-        Ir_Module *m = lower_source(&a, cases[i].source);
-        CHECK(backend_build(&b, m, target_host(), false, &a, &error));
-        b.target = TARGET_MACOS_ARM64;
-        CHECK_EQ(data_size(&b, m) > target_memory_limit(TARGET_MACOS_ARM64), cases[i].over);
-        backend_free(&b);
     }
     arena_free(&a);
 }
@@ -1460,10 +1422,10 @@ TEST(llvm_byte_global_layouts) {
 TEST(llvm_big_global_holds_no_zeros) {
     // A global's zeros are never in the compiler's memory: a terabyte with no
     // value is a zeroinitializer (the program's .bss), lowered from the
-    // source and built into an object, but on Windows, where no program that
-    // large runs (spec 9.4); a value's bytes stop at its last field given,
-    // and a long tail of zeros after them is a zeroinitializer of its own; a
-    // short tail is written out with them.
+    // source and built into an object, but only for Linux, as no program that
+    // large runs elsewhere (spec 9.4); a value's bytes stop at its last field
+    // given, and a long tail of zeros after them is a zeroinitializer of its
+    // own; a short tail is written out with them.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "big : [1099511627776]u8;\n"
@@ -1489,10 +1451,9 @@ TEST(llvm_big_global_holds_no_zeros) {
         CHECK(contains(text, "@short_tail = internal global [16 x i8] "
                              "c\"\\01\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\", align 8"));
         String error = {};
-        bool runs = t != TARGET_WINDOWS_X64;
+        bool runs = t == TARGET_LINUX_X64;
         CHECK_EQ(llvm_emit_object(m, (Target)t, str(paths[t]), false, &a, &error), runs);
-        CHECK_STR(error, runs ? "" : "the program and its variables take more than 1996488704 bytes, the most "
-                                     "Windows runs");
+        CHECK_EQ(error.count == 0, runs);
     }
     arena_free(&a);
 }

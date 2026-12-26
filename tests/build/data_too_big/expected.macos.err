@@ -1,12 +1,15 @@
-filled.rig:4:1: error: the program and its variables take more than 4294967296 bytes, the most its code can reach
+filled.rig:4:1: error: the program and its variables take more than 2013265920 bytes, the most macOS runs
     table: Table = .{count = 1};
     ^
-constant.rig:3:1: error: the program and its variables take more than 4294967296 bytes, the most its code can reach
+constant.rig:3:1: error: the program and its variables take more than 2013265920 bytes, the most macOS runs
     TABLE :: Table.{count = 1};
     ^
-zeroed.rig:2:1: error: the program and its variables take more than 4294967296 bytes, the most its code can reach
+zeroed.rig:2:1: error: the program and its variables take more than 2013265920 bytes, the most macOS runs
     table: [5000000000]u8;
     ^
-many.rig:3:1: error: the program and its variables take more than 4294967296 bytes, the most its code can reach
+many.rig:3:1: error: the program and its variables take more than 2013265920 bytes, the most macOS runs
     two: [1900000000]u8;
+    ^
+image.rig:4:1: error: the program and its variables take more than 2013265920 bytes, the most macOS runs
+    table: [LIMIT - 200000]u8;
     ^

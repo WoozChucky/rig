@@ -4,7 +4,9 @@
 // dynamic (choose_linking, spec 7.6), copies them next to the program
 // (copy_libraries) and, on Windows, makes their import libraries
 // (link_windows.cpp's make_import_library), and how it refuses a file it
-// would write over another (program_writes, written_clash, spec 7.9, 10.1).
+// would write over another (program_writes, written_clash, spec 7.9, 10.1),
+// and how it tells that a linked program takes too much memory (outgrown,
+// spec 9.4).
 // The rest of rig build is tested end to end, by bin/run-tests. unit.cpp
 // includes this after test_library.cpp, whose DLLs, import libraries and ELF
 // files made byte by byte these tests write as a library's files.
@@ -1807,45 +1809,27 @@ TEST(rig_test_usage) {
 }
 
 TEST(a_linked_program_that_outgrew_its_system) {
-    // What only the linked program tells (spec 9.4). A Windows program's
-    // header says its size in memory, a C object's variables included:
-    // 0x77000000 bytes is the most Windows starts. On Linux the linker says
-    // what can't be reached, and it's taken for the program's own variables
-    // only when they're most of it.
+    // What only the linker tells (spec 9.4): the size in memory of a Windows
+    // or a macOS program, a C object's variables included, which its file
+    // says; and on Linux, that code can't reach a variable.
     Arena a = arena_make();
     String dir = driver_test_directory(&a, "outgrown");
-    u8 image[0x200] = {'M', 'Z'};
-    image[0x3c] = 0x80;
-    memcpy(image + 0x80, "PE", 2);
-    const u32 sizes[] = {0x10000, 0x77000000, 0x77001000, 0xfffff000};
-    Ir_Module m = {};
-    for (s64 i = 0; i < 4; i++) {
-        memcpy(image + 0x80 + 80, &sizes[i], 4);
-        driver_test_write(&a, dir, "p.exe", String{image, sizeof image});
-        String path = string_printf(&a, STR_FMT "/p.exe", STR_ARG(dir));
-        CHECK_EQ(windows_image_size(path), sizes[i]);
-        CHECK_EQ(outgrown(&a, &m, TARGET_WINDOWS_X64, path, true, {}), i >= 2);
-        CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, path, true, {}));
+    String path = string_printf(&a, STR_FMT "/program", STR_ARG(dir));
+    const Target targets[] = {TARGET_WINDOWS_X64, TARGET_MACOS_ARM64};
+    for (Target t : targets) {
+        for (s64 past = 0; past <= 0x4000; past += 0x4000) {
+            s64 size = target_memory_limit(t) + past;
+            driver_test_write(&a, dir, "program", t == TARGET_WINDOWS_X64 ? make_test_pe_program(&a, (u32)size)
+                                                                          : make_test_macho_program(&a, (u64)size));
+            CHECK_EQ(outgrown(&a, t, path, true, {}), past > 0);
+            CHECK(!outgrown(&a, TARGET_LINUX_X64, path, true, {}));
+        }
     }
-    driver_test_write(&a, dir, "short.exe", str("MZ"));
-    CHECK_EQ(windows_image_size(string_printf(&a, STR_FMT "/short.exe", STR_ARG(dir))), 0);
-    CHECK_EQ(windows_image_size(string_printf(&a, STR_FMT "/none.exe", STR_ARG(dir))), 0);
-    memcpy(image + 0x80, "NE", 2);  // a 16-bit Windows program's
-    driver_test_write(&a, dir, "old.exe", String{image, sizeof image});
-    CHECK_EQ(windows_image_size(string_printf(&a, STR_FMT "/old.exe", STR_ARG(dir))), 0);
+    CHECK(!outgrown(&a, TARGET_WINDOWS_X64, string_printf(&a, STR_FMT "/none", STR_ARG(dir)), true, {}));
 
-    String unreached = str("ld.lld: error: a.o:(function main): relocation R_X86_64_PC32 out of range: 2147526838");
-    Ir_Global g = {};
-    g.size = 1000;
-    array_add(&m.globals, g);
-    CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, unreached));
-    m.globals[0].size = 2000000000;
-    CHECK(outgrown(&a, &m, TARGET_LINUX_X64, {}, false, unreached));
-    m.globals[0].is_removed = true;  // by the optimiser: it isn't in the program
-    CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, unreached));
-    m.globals[0].is_removed = false;
-    CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, str("ld.lld: error: undefined symbol: gone")));
-    CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, str("ld.lld: error: cannot open out of range/a.o: none")));
-    array_free(&m.globals);
+    CHECK(outgrown(&a, TARGET_LINUX_X64, {}, false,
+                   str("ld.lld: error: a.o:(function main): relocation R_X86_64_PC32 out of range: 2147526838")));
+    CHECK(!outgrown(&a, TARGET_LINUX_X64, {}, false, str("ld.lld: error: undefined symbol: gone")));
+    CHECK(!outgrown(&a, TARGET_LINUX_X64, {}, false, str("ld.lld: error: cannot open out of range/a.o: none")));
     arena_free(&a);
 }

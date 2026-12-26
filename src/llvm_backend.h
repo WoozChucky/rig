@@ -48,17 +48,20 @@ const char *target_triple(Target t);
 const char *target_cpu(Target t);
 
 // How large a program for target t can be, in bytes (spec 9.4): on Windows
-// all it takes in memory, its code, its variables and its constants
-// together; elsewhere how far its code reaches, so it may take more:
+// and macOS all it takes in memory, its code, its variables and its
+// constants together; on Linux how far its code reaches, so it may take
+// more:
 // - Windows starts no program whose image is larger than 0x77000000 bytes,
 //   a little under the 2 GiB its file format allows.
+// - macOS puts a program up to 80 MiB past 0x100000000, as it chooses at
+//   each start, and the libraries every program needs at 0x180000000: one
+//   that doesn't fit in between aborts as it starts. That's 2 GiB, less 128
+//   MiB for where it starts. Measured on macOS 26, not documented.
 // - On Linux, code reaches a variable, and the C library through a table
 //   the linker puts after the initialised variables, by a signed 32-bit
 //   distance. It reaches the constants, before it, as far the other way. A
 //   zeroed variable that starts within reach may end past it: its elements'
 //   addresses are worked out in 64 bits.
-// - On macOS, by a distance of up to 4 GiB (ADRP's), and the constants come
-//   after the code too.
 s64 target_memory_limit(Target t);
 
 // The most bytes a procedure's stack frame can have, on every system. In a

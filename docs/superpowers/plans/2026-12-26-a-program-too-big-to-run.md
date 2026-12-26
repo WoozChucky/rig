@@ -4,13 +4,15 @@
 
 **Goal:** `rig build` refuses a program whose variables take more than its system can run, with an error of Rig's own at the largest of them, exit code 1 and no executable. Today it says nothing, or prints LLVM's or the linker's words, and may exit with 0.
 
-**Architecture:** Both limits are found where the program is made, not in the checker. LLVM says which procedure's frame is too large, through a diagnostic handler that looks up the procedure and its largest variable. The data is summed before the object is written, and what only the linker knows is read from its result: a Windows executable's size in memory, or `out of range` elsewhere.
+**Architecture:** Both limits are found where the program is made, not in the checker. LLVM says which procedure's frame is too large, through a diagnostic handler that looks up the procedure and its largest variable. The data is summed before the object is written, and what only the linker knows is read from its result: a Windows or macOS executable's size in memory, or Linux's `out of range`.
 
 **Tech Stack:** C++ (`src/llvm_backend.*`, `src/driver.cpp`, `src/lower.cpp`, `src/ir.h`, `src/base.cpp`), the unit tests, one program in `tests/errors` and one in `tests/build`.
 
 **Spec:** `docs/rig-spec.md` 9.4 (new text); 3.11, 9.3, 10.1 and 10.8 (a line or a sentence each).
 
 **Prototype:** the whole change, tests and spec included, was built against main at f891481f and gave the results below. It isn't in the repository. The code here is the prototype's, without its longer comments: what they say is in the facts and decisions, and the implementer writes them. It differs in one thing, found wrong when the plan was checked: how `take_diagnostic` finds the procedure (Fact 19).
+
+**Since then:** a Mac ran the implementation, and macOS's limit became the size of the program in memory, as Windows' is (the facts of macOS below). The tasks' code still has the prototype's limit there, how far code reaches.
 
 ## Global Constraints
 
@@ -34,7 +36,11 @@
 6. A variable used *after* 2 GiB of zeroed ones can't be reached. The linker fails with `relocation R_X86_64_PC32 out of range`, a page of its words, and exit 1. `#import "Basic"` has such variables, so the issue's 3 GB global fails there and runs without it.
 7. **More than 2 GiB of initialised data links and doesn't run.** The table C calls go through comes after `.data`, and the linker doesn't check that distance: at 0x90000000 it exits with 0 and the program crashes at its first C call, at 0x70000000 it runs. So none can depend on it. Such data is also written whole to the object and the executable: a `struct { n: int; b: [1000000000000]u8; }` with `n = 1` asks for a terabyte of disk. Constants don't add to it: they come before the code, which reaches 2 GiB either way, so 1.2 GB of each runs. Those that hold an address are after it, with the variables.
 
-**macOS (arm64), from documentation, and from its linker run on Linux.** `ADRP` reaches 4 GiB either way. The linker, `ld64.lld` 23.1.5, says `is out of range` only from 16 GiB: past 4 it links, with exit 0, code that uses another address. It puts the constants after the code, then the initialised variables, then the zeroed ones. So `data_size` adds them all there, the zeroed ones up to where the last that's used starts.
+**macOS (arm64)**
+
+- *Measured* on one Mac, macOS 26.6.2. A program with one zeroed `[N]u8` global of 2147483648 bytes or more builds with exit 0 and aborts as it starts: `dyld cache '(null)' not loaded: syscall to map cache into shared region failed`, then `Library not loaded: /usr/lib/libSystem.B.dylib`. The order of the globals changes nothing, and a C program Apple's `cc` builds does the same. A smaller one depends on the run. By the size of the whole program, from 0x100000000 to the end of `__LINKEDIT`, of 2013546320 bytes none of 3000 runs failed, of 2040268624 none of 5837, of 2050279248 none of 5809, of 2056275792 (87.0 MiB short of 0x180000000) none of 5789; with N = 2060000000, about 83 MiB short, 6 of 400 did. In 5000 starts the program was loaded evenly between 0 and 79.98 MiB past 0x100000000.
+- *Inferred*, documented nowhere: the system's libraries are mapped at 0x180000000 or a little above, and the whole program has to fit before them, wherever it was loaded. The load address alone doesn't explain where the failures begin: something else, perhaps `dyld`, takes a few MiB more. So the limit is 0x78000000, 2013265920: those 2 GiB, less 128 MiB, about 41 MiB more than what never failed.
+- *From documentation:* a Mach-O file's `LC_SEGMENT_64` commands give each segment's address and size, `__TEXT` first after `__PAGEZERO`, and `__LINKEDIT` last. `ld64.lld` 23.1.5, run on Linux, writes them so.
 
 **Frames, every system**
 
@@ -91,7 +97,7 @@
 3. **`warn-stack-size`, not a count of `IR_LOCAL`s.** It is an attribute of each function, given after the optimiser and just before the object is written, so neither the code nor the IR `llvm_ir_text` prints changes.
 4. **At the largest variable.** For a frame it is the largest `IR_LOCAL` with a position; when the procedure's own are less than half the limit, inlined ones fill it, and the error is at the procedure's name. For the program it is the largest global or constant. One error per procedure, as each is its own mistake, and one per program.
 5. **A 10 MB local is the program's own affair.** How much stack there is, is known only when it runs (`ulimit -s`, a thread's own size), so the line is where no stack is enough.
-6. **A C object's own data** has no place in the source: `rig: error: the program and its variables take more than ...`. It is told by the program's variables being less than half of the limit. On Linux the linker's words stay then, as they name the object.
+6. **A C object's own data** has no place in the source: `rig: error: the program and its variables take more than ...`. It is told by the program's variables being at most half of the limit. On Linux the linker's words stay then, as they name the object.
 7. **Not done: reaching every variable on Linux** (large sections, 64-bit addresses). It would make programs of Fact 6 run, but at a cost in the code of every program or a new rule for which variables get it, and Windows and the frame would need the errors all the same.
 
 ## Limits
@@ -100,13 +106,12 @@
 - A procedure that is never called is refused too, when it isn't removed by `--optimize`: LLVM makes its code all the same.
 - On Linux, constants or initialised data just under 2 GiB (less than the code's own size) may still be past reach. The linker then says so and it's this error, but for C's call table (Fact 7), whose distance it doesn't check.
 - In an optimised program a frame's error may be at a variable the optimiser removed: LLVM says the frame's size, not what is left in it. For the program's own size only the globals LLVM still has count, and are where the error may be.
-- `expected.macos.err` and the number for macOS come from documentation. No Mac ran them.
-- On macOS, a C object's variables that come after 4 GiB of the program's zeroed ones, and a last variable that starts less than the code's own size under 4 GiB, are past reach with no message: the linker checks neither.
+- On macOS the number was measured on one Mac and one version of the system. A program up to about 40 MiB past it started every time there, and is refused.
 - On Windows, when the variables of a program within the limit pass 4 GiB with its C objects', the build fails with `lld-link`'s words, `section larger than 4 GiB: .data`, not this error's.
 - On Windows, when no section passes 4 GiB but the image does, as with a C object that has 2.2 GB of zeroed variables in `.data` and as much in a section of its own, `SizeOfImage` wraps (4,400,078,848 is written as 105,111,552), `lld-link` says nothing, and the build exits with 0.
 - With `rig test --optimize`, a test whose frame is too large may be inlined into the main that `rig test` makes, when it's the only one. The error is then said for that `main` too, at 1:1, before the test's own.
-- On Linux and macOS, when a program's variables are more than half of the limit and a path in the linker's output holds `out of range: `, any error of the linker's is taken for this one. The build fails all the same.
-- A Windows image refused once it's linked leaves its object file and the PDB the linker wrote, a few hundred KB, as a later build overwrites them.
+- On Linux, when a program's variables are more than half of the limit and a path in the linker's output holds `out of range: `, any error of the linker's is taken for this one. The build fails all the same.
+- A Windows or macOS program refused once it's linked leaves its object file and the PDB or `.dSYM` written with it, as a later build overwrites them.
 
 ## Review Focus
 
@@ -470,7 +475,7 @@ static void *big_alloc(Arena *a, u64 size, u64 align, u64 needed) {
 
 ## Release note
 
-> `rig build` refuses a program whose variables take more memory than its system can run, at the largest of them, and leaves no executable: more than 2 GiB for one procedure's variables, more than 1,996,488,704 bytes for a whole program on Windows, and data its code can't reach on Linux and macOS. Such a program was built with no error, or with a warning or a page of the linker's, and failed as it started or gave wrong results. A `#run` with a very large global no longer takes that much memory.
+> `rig build` refuses a program whose variables take more memory than its system can run, at the largest of them, and leaves no executable: more than 2 GiB for one procedure's variables, more than 1,996,488,704 bytes for a whole program on Windows or 2,013,265,920 on macOS, and data its code can't reach on Linux. Such a program was built with no error, or with a warning or a page of the linker's, and failed as it started or gave wrong results. A `#run` with a very large global no longer takes that much memory.
 
 Label: `bug`.
 

@@ -8,13 +8,13 @@
     // Known before the object is written, which would be 5 GB.
     build("filled", "filled.rig");
     build("constant", "constant.rig");
-    // Known by its size on Windows, and on macOS by where `after` starts; on
-    // Linux only the linker says that code can't reach `after`.
+    // Known by its size on Windows and macOS; on Linux only the linker says
+    // that code can't reach `after`.
     build("zeroed", "zeroed.rig");
     build("many", "many.rig");
     // Its variables fit, but not beside its code: known by the size of the
-    // executable, once it's linked, which only Windows limits.
-    #if OS == .WINDOWS { build("image", "image.rig"); }
+    // executable, once it's linked, which Linux doesn't limit.
+    #if OS != .LINUX { build("image", "image.rig"); }
     build("fine", "fine.rig");
 }
 

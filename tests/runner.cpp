@@ -119,10 +119,10 @@
 // (link_order_test), twice, the libraries in either order; rig build of a
 // program whose #run calls a --link file's function, which the interpreter
 // can't find (link_not_at_compile_time_test); rig test of a program whose
-// test calls a --link file's function (link_for_rig_test_test); on
-// Windows, rig build of a program given C whose variable is larger than
-// Windows runs, an error with no place (link_too_big_test); on Windows
-// too, rig build of a program given C compiled hosted against the
+// test calls a --link file's function (link_for_rig_test_test); rig build
+// of a program given C whose variables are too large for the system, an
+// error with no place, the linker's on Linux (link_too_big_test); on
+// Windows, rig build of a program given C compiled hosted against the
 // Windows SDK's headers, not as a NAME.c is (sdk_compile_command), which
 // defines the functions of the printf family it calls and the options
 // functions as COMDATs, as the runtime's are: it links though the program
@@ -801,10 +801,9 @@
 // the files as rig check's do: trusted, its index's diagnostics, each shown
 // as rig check's first line of a message, PATH:L:C: error: MESSAGE, must be
 // the head lines of what rig check prints (none for tests/run), its stderr
-// empty, and rig lsp must read its index as one;
-// or, for a program whose #run calls exit(), which gives no index, its
-// exit status and stderr rig check's
-// (lsp_index_error_test, lsp_index_run_test). Untrusted, of those that
+// empty, and rig lsp must read its index as one; or, for a program whose
+// #run calls exit(), which gives no index, its exit status and stderr rig
+// check's (lsp_index_error_test, lsp_index_run_test). Untrusted, of those that
 // answered trusted, its diagnostics must be among the trusted ones: a check
 // that runs no compile-time code says nothing the program doesn't have
 // (lsp_index_untrusted_test). Trusted or not, like rig check, it writes
@@ -2400,21 +2399,21 @@ static String initialisers_test(Arena *a, String rig) {
                                      "destructor one\n"));
 }
 
-#ifdef _WIN32
-// rig build, in .build/tests/c-link, of a program given C whose variable, of
-// zeros, which take no room in a file, is larger than Windows runs (spec
-// 9.4). That's known once the program is linked, and no place in the source
-// is at fault: rig says so with none, exits with 1 and leaves no executable.
-// {} when it does, otherwise why not.
+// rig build, in .build/tests/c-link, of a program given C whose variables,
+// of zeros, which take no room in a file, are too large for the system (spec
+// 9.4), as only the link tells. No place in the source is at fault, so rig
+// says so with none, or, on Linux, leaves it to the linker, which names the
+// object. It exits with 1 and leaves no executable. {} when it does,
+// otherwise why not.
 static String link_too_big_test(Arena *a, String rig) {
     String why = {};
     String c = c_link_file(a, "too_big.c",
-                           "char rig_test_huge[1997000000];\n"
-                           "int rig_test_huge_first(void) { return rig_test_huge[0]; }\n",
+                           "static char huge[3000000000], after;\n"
+                           "int rig_test_huge(int i) { huge[i] = 1; after += huge[i / 2]; return after; }\n",
                            &why);
     c_link_file(a, "too_big.rig",
-                "rig_test_huge_first :: () -> s32 #foreign libc;\n"
-                "main :: () { rig_test_huge_first(); }\n",
+                "rig_test_huge :: (i: s32) -> s32 #foreign libc;\n"
+                "main :: () { rig_test_huge(1); }\n",
                 &why);
     if (why.count) return why;
     String clang = {};
@@ -2422,7 +2421,7 @@ static String link_too_big_test(Arena *a, String rig) {
     if (why.count) return why;
     why = c_build_step(a, "clang", c_compile_command(a, clang, c, "", false, str(".build/tests/c-link/too_big.obj")));
     if (why.count) return why;
-    String program = str(".build/tests/c-link/too_big.exe");
+    String program = string_printf(a, ".build/tests/c-link/too_big%s", EXE);
     remove(string_cstr(a, program));  // an earlier run's, had it been left
     Array<String> argv = {};
     array_add(&argv, rig);
@@ -2435,10 +2434,16 @@ static String link_too_big_test(Arena *a, String rig) {
     bool started = run(a, argv, str(".build/tests/c-link"), &ran, &why);
     array_free(&argv);
     if (!started) return why;
-    String expected = str("rig: error: the program and its variables take more than 1996488704 bytes, the most "
-                          "Windows runs\n");
     String err = normalise_newlines(a, ran.err);
-    if (!string_eq(err, expected)) return first_difference(a, "stderr", expected, err);
+    if (HOST_IS_WINDOWS || HOST_IS_MACOS) {
+        String expected = str(HOST_IS_WINDOWS ? "rig: error: the program and its variables take more than 1996488704 "
+                                                "bytes, the most Windows runs\n"
+                                              : "rig: error: the program and its variables take more than 2013265920 "
+                                                "bytes, the most macOS runs\n");
+        if (!string_eq(err, expected)) return first_difference(a, "stderr", expected, err);
+    } else if (find_from(err, 0, str("out of range: ")) < 0 || !ends_with(err, "\nrig: error: linking failed\n")) {
+        return with_stderr(a, str("expected the linker's \"out of range\", then \"linking failed\""), err);
+    }
     if (ran.exit_code != 1 || ran.out.count) {
         return string_printf(a, "exit code " STR_FMT " and %lld bytes on stdout, expected 1 and none",
                              STR_ARG(exit_code_text(a, ran.exit_code)), (long long)ran.out.count);
@@ -2447,6 +2452,7 @@ static String link_too_big_test(Arena *a, String rig) {
     return {};
 }
 
+#ifdef _WIN32
 // clang's command line for C built against the Windows SDK's headers: the
 // C at `source` into `object`, C17 at -O2, every warning an error, for the
 // target rig builds for. scripts\get_raylib.bat compiles raylib against the
@@ -10128,8 +10134,8 @@ static String check_both_ways(Arena *a, String rig, const Program_Dir *place, St
 // top-level #run that fails, which rig check never runs, a #compiler call,
 // which only lowering finds, or a stack frame too large, which LLVM finds
 // as it makes the code) has a NAME.check.err, what rig check gives instead:
-// exit 0 when it's empty, 1 otherwise, and it on stderr (its
-// @NO_SUCH_FILE@ replaced too).
+// exit 0 when it's empty, 1 otherwise, and it on stderr (its @NO_SUCH_FILE@
+// replaced too).
 static String check_error_test(Arena *a, String rig, const Program_Dir *place, String name) {
     String expected = {};
     if (os_read_file(a, program_file(a, place, name, ".check.err"), &expected)) {
@@ -18738,9 +18744,9 @@ int main(int argc, char **argv) {
              [](Job *job, Arena *a) { job_report(job, link_for_rig_test_test(a, runner_rig)); });
     add_test(&list, "a C object's constructors run before main, and its destructors after the exit handlers", "one-off",
              [](Job *job, Arena *a) { job_report(job, initialisers_test(a, runner_rig)); });
-#ifdef _WIN32
-    add_test(&list, "a C object's variable larger than Windows runs is an error, with no executable", "one-off",
+    add_test(&list, "a C object's variables too large for the system are an error, with no executable", "one-off",
              [](Job *job, Arena *a) { job_report(job, link_too_big_test(a, runner_rig)); });
+#ifdef _WIN32
     add_test(&list, "a C object built with the Windows SDK's headers shares printf and its options with the program",
              "one-off", [](Job *job, Arena *a) { job_report(job, sdk_stdio_test(a, runner_rig, false)); });
     add_test(&list, "a static library holding that object shares them too", "one-off",

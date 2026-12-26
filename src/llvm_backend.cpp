@@ -2669,7 +2669,7 @@ s64 target_memory_limit(Target t) {
     switch (t) {
     case TARGET_WINDOWS_X64: return 0x77000000;
     case TARGET_LINUX_X64: return (s64)1 << 31;
-    case TARGET_MACOS_ARM64: return (s64)1 << 32;
+    case TARGET_MACOS_ARM64: return 0x78000000;
     }
     RIG_ASSERT(!"unknown target");
     return 0;
@@ -2684,49 +2684,39 @@ void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnosti
         total += g->size;
         if (g->pos.line > 0 && (!largest || g->size > largest->size)) largest = g;
     }
+    const char *most = t == TARGET_WINDOWS_X64 ? "Windows runs" : t == TARGET_MACOS_ARM64 ? "macOS runs"
+                                                                                          : "its code can reach";
     *error = string_printf(a, "the program and its variables take more than %lld bytes, the most %s",
-                           (long long)target_memory_limit(t),
-                           t == TARGET_WINDOWS_X64 ? "Windows runs" : "its code can reach");
+                           (long long)target_memory_limit(t), most);
     if (d && largest && total > target_memory_limit(t) / 2) diag_error(d, largest->pos, STR_FMT, STR_ARG(*error));
 }
 
 // The bytes of m's variables and constants that count against
 // target_memory_limit, those still in LLVM's module; the others it marks
-// (Ir_Global.is_removed):
-// - On Windows all of them count together.
-// - On Linux only those with a place in the file, as the zeroed variables
-//   come after everything else, and the linker says when code can't reach
-//   one (see target_memory_limit); and only those on one side of the code,
-//   the side with more of them: the linker puts the constants before the
-//   code and the variables after it, each with a reach of its own. A
-//   constant that holds an address is after it too, among what the system
-//   may fill in as the program starts.
-// - On macOS all with a place in the file, as the constants come after the
-//   code too, and then the zeroed ones, in the order they were made, up to
-//   where the last that's used starts: the linker says nothing when code
-//   can't reach one, up to 16 GiB, and the program would use other memory.
-//   The code's own size isn't known yet, and is left out.
+// (Ir_Global.is_removed). On Windows and macOS all of them count together.
+// On Linux only those with a place in the file, as the zeroed variables come
+// after everything else, and the linker says when code can't reach one; and
+// only those on one side of the code, the side with more of them: the linker
+// puts the constants before the code and the variables after it, each with a
+// reach of its own. A constant that holds an address is after it too, among
+// what the system may fill in as the program starts.
 static s64 data_size(Backend *b, Ir_Module *m) {
     LLVMTargetDataRef layout = LLVMGetModuleDataLayout(b->module);
+    bool linux_x64 = b->target == TARGET_LINUX_X64;
     s64 before = 0, after = 0;
-    s64 zeroed = 0, last_start = 0;  // the zeroed ones' so far, and those before the last used
     for (s64 i = 0; i < m->globals.count; i++) {
         String name = b->global_names[i];
         LLVMValueRef global = LLVMGetNamedGlobalWithLength(b->module, (const char *)name.data, (size_t)name.count);
         m->globals[i].is_removed = !global;
         if (!global) continue;
         bool constant = LLVMIsGlobalConstant(global);
+        if (linux_x64 && !constant && LLVMIsNull(LLVMGetInitializer(global))) continue;
         s64 size = (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(global));
-        if (b->target != TARGET_WINDOWS_X64 && !constant && LLVMIsNull(LLVMGetInitializer(global))) {
-            if (LLVMGetFirstUse(global)) last_start = zeroed;
-            zeroed += size;
-            continue;
-        }
         if (constant && !m->globals[i].relocs.count) before += size;
         else after += size;
     }
-    if (b->target == TARGET_LINUX_X64) return before > after ? before : after;
-    return before + after + last_start;
+    if (linux_x64) return before > after ? before : after;
+    return before + after;
 }
 
 // What LLVM says while it writes the object goes here (take_diagnostic).

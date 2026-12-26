@@ -1,5 +1,11 @@
-// It fits alone, with 60704 bytes to spare: the code and the other data,
-// about 75 KB, take the program past the limit.
-table: [1996428000]u8;
+// Its variables fit, with about 150 KB to spare, but not beside its code,
+// of about 300 KB: code has an instance for each N up to 4095.
+#if OS == .WINDOWS { LIMIT :: 1996488704; } else { LIMIT :: 2013265920; }
+table: [LIMIT - 200000]u8;
 
-main :: () { table[0] = 1; }
+code :: ($N: int) {
+    table[N] = 1;
+    #if N < 2048 { code(2 * N); code(2 * N + 1); }
+}
+
+main :: () { code(1); }

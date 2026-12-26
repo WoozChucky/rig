@@ -981,43 +981,25 @@ static bool make_executable_directory(String executable) {
     return !directory.count || os_file_kind(directory) == FILE_KIND_DIRECTORY || os_make_directories(directory);
 }
 
-// The size in memory of the Windows program in the file `path`, its PE
-// header's SizeOfImage; 0 when it isn't one.
-static s64 windows_image_size(String path) {
-    s64 size = 0;
-    os_read_file_parts(path, [](void *context, String part) {
-        // The headers are in the first part: MS-DOS's, whose bytes 0x3c on
-        // say where the PE header is, "PE\0\0", and 80 bytes into that
-        // the size.
-        u32 at = 0, image = 0;
-        if (part.count >= 0x40 && memcmp(part.data, "MZ", 2) == 0) memcpy(&at, part.data + 0x3c, 4);
-        if (at && (s64)at + 84 <= part.count && memcmp(part.data + at, "PE\0\0", 4) == 0) {
-            memcpy(&image, part.data + at + 80, 4);
-        }
-        *(s64 *)context = image;
-        return false;
-    }, &size);
-    return size;
+// os_read_file_parts' `take` for outgrown: a program's headers are in its
+// file's first part.
+static bool take_image_size(void *context, String part) {
+    *(s64 *)context = program_image_size(part);
+    return false;
 }
 
-// Whether the program, linked or not, takes more memory than its target
-// lets one (target_memory_limit), where llvm_emit_object couldn't tell from
-// the program's own variables:
-// - A Windows program lld-link wrote says what it takes, its code and any C
-//   objects' variables included.
+// Whether the program takes more memory than target_memory_limit, where
+// llvm_emit_object couldn't tell from the program's own variables:
+// - A linked Windows or macOS program says in its file what it takes, its
+//   code and any C objects' variables included.
 // - On Linux the linker fails with "relocation R_X86_64_PC32 out of range:
 //   2147526838 is not in ..." when code can't reach a variable, one after
-//   gigabytes of zeroed ones. It says so for a C object's too, so only when
-//   most of the reach is the program's own data is it taken for the
-//   program's. (On macOS it says so only from 16 GiB, not from the 4 GiB
-//   code reaches, so llvm_emit_object counts the zeroed ones there.)
-static bool outgrown(Arena *a, Ir_Module *m, Target t, String executable, bool linked, String error) {
-    if (linked) return t == TARGET_WINDOWS_X64 && windows_image_size(executable) > target_memory_limit(t);
+//   gigabytes of zeroed ones: the program's, or a C object's.
+static bool outgrown(Arena *a, Target t, String executable, bool linked, String error) {
+    if (!linked) return strstr(string_cstr(a, error), "out of range: ") != nullptr;
     s64 size = 0;
-    for (s64 i = 0; i < m->globals.count; i++) {
-        if (!m->globals[i].is_removed) size += m->globals[i].size;
-    }
-    return size > target_memory_limit(t) / 2 && strstr(string_cstr(a, error), "out of range: ");
+    if (t != TARGET_LINUX_X64) os_read_file_parts(executable, take_image_size, &size);
+    return size > target_memory_limit(t);
 }
 
 // c's checked and run program, lowered (compilation_lower) with
@@ -1097,13 +1079,19 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
     s64 start = os_nanoseconds();
     bool linked = link_executable(a, target, object_files, libraries, objects, executable, &error);
     array_free(&object_files);
-    if (outgrown(a, module, target, executable, linked, error)) {
-        c->times.phases[PHASE_LINKING] += os_nanoseconds() - start;
+    if (outgrown(a, target, executable, linked, error)) {
+        String reason = {};
+        llvm_say_too_big(module, target, a, &reason, &c->d);
+        bool has_place = c->d.error_count > errors;
         if (linked) os_remove_tree(executable);
-        llvm_say_too_big(module, target, a, &error, &c->d);
-        if (c->d.error_count == errors) fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
-        compilation_print(c);
-        return 1;
+        // With no place it's a C object's variables that are too large. A
+        // linker that failed names the object, so its words stay, below.
+        if (linked || has_place) {
+            c->times.phases[PHASE_LINKING] += os_nanoseconds() - start;
+            if (!has_place) fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(reason));
+            compilation_print(c);
+            return 1;
+        }
     }
     if (!linked) {
         c->times.phases[PHASE_LINKING] += os_nanoseconds() - start;
