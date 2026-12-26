@@ -265,7 +265,8 @@ struct Generic_Binding {
     Ast *value;         // a constant one's value, null until bound: its argument, converted, or the
                         // constant an instance's argument binds it to (match_type)
     bool mistyped;      // in its generic's own check: neither, as its type is a mistake, $T: Typo's or
-                        // T: Typo's, said there; it may have been meant as either, so its uses say nothing
+                        // T: Typo's, said there, or one a lost file may declare (Checker.lost_a_file); it
+                        // may have been meant as either, so its uses say nothing
 };
 
 // One run of a #modify block (spec 7.12), for one set of bindings given:

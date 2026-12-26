@@ -1897,7 +1897,8 @@ static bool count_arguments(Checker *c, Ast_Call *call, String name, Ast_Proc *p
 
 // Whether parameter i of `generic`, a baked one that isn't a $T: Type, has no
 // type: its own is a mistake, or the parameter was refused before its type was
-// looked at, said when the signature was checked.
+// looked at, said when the signature was checked, or its type is one a lost
+// file may declare, and nothing was said (Checker.lost_a_file).
 static bool mistyped_parameter(Ast_Proc *generic, s64 i) {
     return generic->had_errors && generic->params[i]->is_baked && !generic->params[i]->type;
 }

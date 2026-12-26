@@ -15790,6 +15790,9 @@ TEST(baked_parameter_mistakes) {
         // A call checked before the signature takes no parameter for one.
         {"main :: () { }\nx := typo(int);\ntypo :: ($N: int) -> int { return N; }",
          "11:11: 'int' is a type, not a value\n"},
+        // A type that is a circle back to the signature is the one mistake.
+        {"main :: () { }\ncirc :: ($N: A, a: N) -> int { return 1; }\nA :: #type [circ(1, 2)]int;",
+         "11:1: 'circ' is defined in terms of itself\n"},
         // A second $N is the one mistake, said once.
         {"count :: ($N: int, a: $N) { }",
          "10:23: 'N' is declared twice; '$' goes on its first use only, as in (a: $T, b: T)\n"},
@@ -17775,6 +17778,10 @@ TEST(modify_block_mistakes) {
     CHECK_STR(check_with_preload(&a, "S :: struct (T: Typ) #modify { return type_info(T).size == 8; } { a: T; }\n"
                                      "main :: () { x: S(int); y: S(1); }\n"),
               "1:17: unknown type 'Typ'\n");
+    // Nor does a local that takes its name.
+    CHECK_STR(check_with_preload(&a, "f :: ($T: Typ) #modify { T := 1; return T == 1; } { x: T; }\n"
+                                     "main :: () { f(int); }\n"),
+              "1:11: unknown type 'Typ'\n");
     // One whose own type is fine is a constant's: it's no type, and a local
     // can't take its name.
     CHECK_STR(check_with_preload(&a, "f :: ($N: int) #modify { N := 1; return N == 1; } { }\n"

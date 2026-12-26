@@ -32,6 +32,7 @@
 - **`$U: T` with `T` mistyped** says nothing and is mistyped too.
 - **At a call,** an argument that names a type is checked as a type when its parameter has no type of its own.
 - **In a `#modify` block,** the variable of a parameter with no type is a guess (`Ast_Var.is_guess`), whose use as a type says nothing already.
+- **A type that is a circle,** `f :: ($N: A, a: N)` with `A :: #type [f(1, 2)]int;`, is the parameter's mistake too: `'f' is defined in terms of itself` is the one error, without main's `'N' is not a type`.
 - **A built-in type's name** always means the type (spec 3.1), whatever a mistyped parameter is named: `$int: Typ` silences nothing said of `int`.
 
 ## Limits
@@ -48,7 +49,7 @@
 
 - No program fails with no message, or builds after a mistake: the mark must follow a message, or a lost file.
 - A `$T: int` or `T: int` used as a type keeps its message, in a procedure and in a struct.
-- A signature that is a circle, or a call before the generic is checked, says what it said on main.
+- A call before the generic is checked says what it said on main. A signature that is a circle keeps its message, and only that one (see Decisions).
 - `rig lsp-check` and `rig check` give the same messages, with compile-time code on and off.
 - An operator, a `#modify` block and a `using $T: Typ` with such a parameter: no crash.
 
