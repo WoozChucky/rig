@@ -21065,9 +21065,9 @@ TEST(a_built_in_types_name_a_condition_read_keeps_its_meaning) {
 TEST(a_condition_says_one_error_of_a_name_that_changed) {
     // A condition that failed for what an import's name meant, N an int, is
     // told only that a branch declares the name (issue #445), or brings a
-    // second module that has it: at any use, whatever error the int gave,
-    // and through a constant or a type. An error of a value the name is no
-    // part of stays, and so does one of the import's N where it's the
+    // second module that has it: whatever error the int gave, and through a
+    // constant or a type not worked out before. An error of a value the name
+    // is no part of stays, and so does one of the import's N where it's the
     // module's own import that shows it.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "a_condition_of_a_name_that_changed");
@@ -21116,6 +21116,11 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
         {"K :: K + N;\n#if K == 3 { }", "main.rig:2:1: 'K' is defined in terms of itself\n", "2:10", ""},
         {"E :: enum { A :: N + cast(int) E.B; B; }\n#if E.A == .B { }",
          "main.rig:2:1: 'E' is defined in terms of itself\n", "2:18", ""},
+        {"v := v + N;\n#if v == 1 { }", "main.rig:2:1: 'v' is defined in terms of itself\n", "2:10", ""},
+        {"f :: (a: [f(3) + N]u8) -> int { return 1; }\n#if f(1) == 1 { }",
+         "main.rig:2:1: 'f' is defined in terms of itself\n", "2:18", ""},
+        {"g :: (a: int = 3, b: [N]u8) { }\n#if g == null { }",
+         "main.rig:2:19: 'b' needs a default value, since a parameter before it has one\n", "2:23", ""},
         {"#import \"own\";\n#if N { }", "", "3:5",
          "modules/own/module.rig:2:5: the condition of '#if' must be a bool, not 'int'\n"},
     };

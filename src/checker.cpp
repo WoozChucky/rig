@@ -3312,8 +3312,11 @@ static void find_node_at(Ast *node, void *data) {
 // is its range (Diagnostic.end), or, for one at an operator, a call's '(' or
 // a member's name, the range of the node there, in the condition or in the
 // declaration it reached; a name read through a constant or a type counts
-// where the condition names that too (Decided_Name.used). Done only once a
-// name changed: looking for the nodes of thousands of errors takes long.
+// where the condition names that too (Decided_Name.used). A constant or a
+// type worked out before, by an earlier condition or earlier in this one,
+// isn't looked into again, so nothing ties a later error of it to the name,
+// and that error stays. Done only once a name changed: looking for the
+// nodes of thousands of errors takes long.
 static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
     Array<Decided_Name> *names = &c->file->decided_names;
     Array<Ast *> *globals = &c->file->globals;
@@ -6858,9 +6861,9 @@ bool check_in_a_branch(Checker *c, String name, Position at, s32 module) {
 // The branches taken were picked on a meaning the name doesn't have, so
 // this isn't the program that was written, and nothing found wrong in it
 // from here on is said (Checker.kept_messages), nor any of its code run. Nor
-// is what a condition said of a value the name is part of, at any use of it,
-// "the condition of '#if' must be a bool, not 'int'" of an import's int
-// (issue #445, withdraw_failed_condition). A name whose new declaration is
+// is what a condition said of a value the name is part of, "the condition of
+// '#if' must be a bool, not 'int'" of an import's int (issue #445;
+// withdraw_failed_condition has the limit). A name whose new declaration is
 // in the import's own scope, or that now has none, was declared twice there,
 // and a broken one had a syntax error: said already, both. An alias can't be
 // called u8, which check_const_value says.
