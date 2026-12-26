@@ -20445,6 +20445,15 @@ TEST(a_name_a_condition_read_keeps_its_meaning) {
                                                              programs[i][0]))),
                   string_cstr(&a, string_printf(&a, "%s: %s\n", programs[i][1], programs[i][2])));
     }
+    // The import the condition reads through may be its file's alone.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#scope_file\n#import \"m\";\n#if size_of(Byte) == 1 { Byte :: u16; }\n"
+                           "main :: () { }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:3:13: %s\n", written)));
+    CHECK_STR(check_scoped(&a, dir,
+                           "#scope_file\n#import \"m\";\n#if size_of(Byte) == 1 { #import \"n\"; }\n"
+                           "main :: () { }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:3:13: %s\n", both_n)));
     // Two names, each once.
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\nN :: size_of(Byte) + LEVEL;\n#if N == 3 { Byte :: u16; LEVEL :: 3; }\n"
