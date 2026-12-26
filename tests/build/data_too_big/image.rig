@@ -1,3 +1,5 @@
-table: [1996420000]u8;
+// It fits alone, with 60704 bytes to spare: the code and the other data,
+// about 75 KB, take the program past the limit.
+table: [1996428000]u8;
 
 main :: () { table[0] = 1; }
