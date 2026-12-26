@@ -20382,12 +20382,13 @@ TEST(a_name_a_condition_read_keeps_its_meaning) {
     // meanings in one program (issue #436): an error, at the first use the
     // conditions reached, however many they reached. m's Byte is a u8, and
     // the other Bytes are u16s: the branch's own, loaded.rig's, n's, and
-    // that of k's own #if.
+    // those of k's and own's own #ifs.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "a_name_a_condition_read");
     write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\nLEVEL :: 2;\n");
     write_scope_module(&a, dir, "n", "module.rig", "Byte :: u16;\n");
     write_scope_module(&a, dir, "k", "module.rig", "#if true { Byte :: u16; }\n");
+    write_scope_module(&a, dir, "own", "module.rig", "#import \"m\";\n#if size_of(Byte) == 1 { Byte :: u16; }\n");
     CHECK(os_write_file(string_printf(&a, STR_FMT "/loaded.rig", STR_ARG(dir)), str("Byte :: u16;\n")));
     CHECK(os_write_file(string_printf(&a, STR_FMT "/reads.rig", STR_ARG(dir)),
                         str("#if size_of(Byte) == 1 { one :: 1; }\n#scope_file\nByte :: u16;\n")));
@@ -20424,6 +20425,8 @@ TEST(a_name_a_condition_read_keeps_its_meaning) {
         // The condition is in a file a branch loads, which has its own.
         {"#if true { #load \"reads.rig\"; }", "reads.rig:1:13", read},
         {"#if true { #load \"imports.rig\"; }", "imports.rig:1:13", both_n},
+        // The condition and the branch are a module's, in its scope.
+        {"#import \"own\";", "modules/own/module.rig:2:13", written},
         // One error, however many uses the conditions reached.
         {"S :: struct { b: Byte; bs: [2]Byte; }\nT :: struct { b: Byte; }\n"
          "#if size_of(S) == 3 && size_of(T) == 1 && size_of(Byte) == 1 { Byte :: u16; }",
