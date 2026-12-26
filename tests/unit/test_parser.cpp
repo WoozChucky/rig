@@ -1004,6 +1004,46 @@ TEST(recovery_stops_at_a_global) {
     arena_free(&a);
 }
 
+TEST(a_body_after_one_never_closed_reads_the_same) {
+    // Whether nothing in the file closes a body's '{' decides how its
+    // blocks' missing '}'s are found (never_closed). Each body here gets the
+    // error it gets alone after one never closed too, and after another.
+    Arena a = arena_make();
+    struct Body {
+        const char *text, *error;  // the error's place, from the body's first line
+        s64 line;
+    };
+    const Body bodies[] = {
+        {"f :: () {\n    if a {\n        b = 1;\n    }\n    c = 1;\n}\n", nullptr, 0},
+        // A line left of its if's statements, but every block is closed.
+        {"f :: () {\n    if a {\n        b = 1;\n    c = 1;\n    }\n}\n", nullptr, 0},
+        // The if's '}' is missing: found at the line left of its statements.
+        {"f :: () {\n    if a {\n        b = 1;\n    c = 1;\n}\n", ":5: expected '}', found identifier 'c'\n", 4},
+        // An inner one's, which a line at the outer's column shows.
+        {"f :: () {\n    while a {\n        if b {\n            c = 1;\n        d = 1;\n    }\n}\n",
+         ":9: expected '}', found identifier 'd'\n", 5},
+        {"f :: () {\n    s := \"}\";\n    {\n        b = 1;\n    }\n}\n", nullptr, 0},
+    };
+    const char *before[] = {"", "g :: () {\n    x := 1;\n", "g :: () {\n    x := 1;\nh :: () {\n    if x {\n"};
+    const char *said_before[] = {"", "3:1: expected '}', found identifier 'f'\n",
+                                 "3:1: expected '}', found identifier 'h'\n5:1: expected '}', found identifier 'f'\n"};
+    s64 lines_before[] = {0, 2, 4};
+    for (s64 i = 0; i < 3; i++) {
+        for (const Body &body : bodies) {
+            String errors;
+            String text = string_printf(&a, "%s%se :: () { }\n", before[i], body.text);
+            parse_src(&a, string_cstr(&a, text), &errors);
+            String said = str(said_before[i]);
+            if (body.error) {
+                said = string_printf(&a, STR_FMT "%lld%s", STR_ARG(said), (long long)(lines_before[i] + body.line),
+                                     body.error);
+            }
+            CHECK_STR(errors, string_cstr(&a, said));
+        }
+    }
+    arena_free(&a);
+}
+
 TEST(recovery_keeps_the_globals_after_a_body_never_closed) {
     // A body left open (an if's '}' forgotten) reads the column-1 globals
     // after it as its own statements, until a procedure in column 1 ends
