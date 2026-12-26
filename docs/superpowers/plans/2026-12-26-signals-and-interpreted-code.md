@@ -89,9 +89,9 @@
 
 **Files:** src/lsp_os_linux.cpp (`lsp_check_take_death_signal`, new; `lsp_check_stdio`), src/lsp_os.h (comment); tests/unit/unit.cpp (`--lsp-child tell`), tests/unit/test_lsp_os.cpp (comment).
 
-- [ ] **Step 1: the test.** `--lsp-child tell` blocks every signal once its grandchild has started, as a `#run`'s C may (not on Windows). `lsp_child_dies_with_the_server` then fails: the child outlives its server.
-- [ ] **Step 2: the code.** `lsp_check_stdio` starts the thread with `lsp_thread_start`, after the handler is set and before `os_signal_when_parent_ends`.
-- [ ] **Step 3:** `bin/unit-tests lsp_child`: 25 passed. **Commit.**
+- [x] **Step 1: the test.** `--lsp-child tell` blocks every signal once its grandchild has started, as a `#run`'s C may (not on Windows). `lsp_child_dies_with_the_server` then fails: the child outlives its server.
+- [x] **Step 2: the code.** `lsp_check_stdio` starts the thread with `lsp_thread_start`, after the handler is set and before `os_signal_when_parent_ends`.
+- [x] **Step 3:** `bin/unit-tests lsp_child`: 25 passed. **Commit.**
 
 ### Task 3: The spec, and everything
 
