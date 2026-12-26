@@ -6861,7 +6861,10 @@ static void take_visibility(Parser *p, Ast *decl) {
     case AST_CONST: ((Ast_Const *)decl)->visibility = p->visibility; break;
     case AST_STRUCT: ((Ast_Struct *)decl)->visibility = p->visibility; break;
     case AST_ENUM: ((Ast_Enum *)decl)->visibility = p->visibility; break;
-    case AST_LOAD: ((Ast_Load *)decl)->visibility = p->visibility; break;
+    case AST_LOAD:
+        ((Ast_Load *)decl)->visibility = p->visibility;
+        ((Ast_Load *)decl)->in_branch = p->branches > 0;
+        break;
     case AST_LIBRARY: ((Ast_Library *)decl)->visibility = p->visibility; break;
     default: break;
     }

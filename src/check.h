@@ -120,7 +120,8 @@ struct Checker {
     Array<Check_Scope> check_scopes;    // by Ast_File.scopes index; one, the program's, for a tree no
                                         // loader made. A decider's may have fewer than the tree, a branch
                                         // having imported a module after it was made: one it lacks
-                                        // declares nothing it knows
+                                        // declares nothing a condition may use, but its imports do
+                                        // (joined_scopes)
     Array<Table<Ast *>> file_names;     // by file (Position.file): its #scope_file names; a file past
                                         // its end has none
     Array<Array<s32>> file_imports;     // by file: the scopes its file-only #imports (after #scope_file)
@@ -206,6 +207,14 @@ struct Checker {
                                  // #run they reach (check_run) and any name a top-level #if's branch
                                  // declares (check_in_a_branch)
     Branch_Names branch_names;   // a decider's: the names the branches declare (check_in_a_branch)
+    // A decider's too, brought up to date with branch_names: what joined the
+    // top level since the base, through the branches taken, by scope and, the
+    // #scope_file names and imports, by file. Apart from check_scopes, as only
+    // the conditions in the files the branches read see any of it
+    // (checker.cpp's name_since_the_base). An #import written in a branch
+    // isn't among the imports.
+    Array<Check_Scope> joined_scopes;  // by Ast_File.scopes index
+    Array<Check_Scope> joined_files;   // by file (Position.file)
     s64 kept_messages;           // how many messages, from the first, check()'s end keeps, when a name a
                                  // decider read means something else now (check_decided_names); 0: all
     Type *type_info_type;        // Preload's Type_Info (spec 3.16): what type_info(T) points at; null
@@ -332,7 +341,9 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
 // is declared at all (checker.cpp's visible). The top level an editor's
 // check kept (Ast_File.kept) is looked in quietly: it has no Diagnostics to
 // say anything in. What a decider finds among the imports' names is noted
-// (Ast_File.decided_names), for check() to look up again.
+// (Ast_File.decided_names), for check() to look up again. For a use in a
+// file a top-level #if's branch read, a decider looks last in what such
+// files' #imports show (checker.cpp's name_since_the_base).
 Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet = false);
 
 // Into *out, every top-level declaration a use in file `file` sees, each

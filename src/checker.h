@@ -895,7 +895,11 @@
 //   file's #scope_file one, is no name of the file's, and is unknown. A
 //   name in a file not read yet is unknown, as one declared nowhere is
 //   (unless a load or a condition has failed, or a block comment is never
-//   closed). A #run reached from a condition, one whose operand is a
+//   closed). A condition in a file a branch read uses the base's names too,
+//   as the #imports show them that such files of its scope have outside every
+//   #if, a named import's name with them (issue #442, checker.cpp's
+//   name_since_the_base); any other condition sees nothing of those files'
+//   #imports. A #run reached from a condition, one whose operand is a
 //   constant too, is "a top-level #if's condition can't run code while
 //   compiling, for now", at the #run, which then has no value
 //   (has_failed_run). A condition in a body has neither limit.

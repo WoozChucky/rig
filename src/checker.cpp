@@ -861,64 +861,81 @@ static bool is_guessed_entry(Ast *decl) {
     return decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_guess;
 }
 
+// What the public names of some imported scopes have of a name: the first
+// two different declarations in load order, and a guess, kept for when
+// there's no other.
+struct Imported_Name {
+    Ast *first;
+    Ast *second;
+    Ast *guess;
+};
+
+// Adds to *found what the scopes of `imports` have of `name`, a module
+// imported twice giving one declaration.
+static void look_in_imports(Checker *c, Array<s32> *imports, String name, Imported_Name *found) {
+    for (s64 i = 0; i < imports->count; i++) {
+        Ast *decl = public_name(c, (*imports)[i], name);
+        if (!decl || decl == found->first || decl == found->second) continue;
+        if (is_guessed_entry(decl)) {
+            if (!found->guess) found->guess = decl;
+            continue;
+        }
+        if (!found->first || ast_before(c->file, decl->pos, found->first->pos)) {
+            found->second = found->first;
+            found->first = decl;
+        } else if (!found->second || ast_before(c->file, decl->pos, found->second->pos)) {
+            found->second = decl;
+        }
+    }
+}
+
+// What `name` at `at` means, the imports having it (`found`, its first set):
+// that one, or neither of two, said unless quiet.
+static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet, Imported_Name *found) {
+    if (found->second && !quiet) {
+        say_ambiguous(c, name, at, found->first, found->second);
+        return nullptr;
+    }
+    // A branch may yet hide it or bring another (check_decided_names).
+    // Nothing found elsewhere can change so: a second declaration of a name
+    // in its own set is an error of its own (declare_top_level), as one of
+    // Preload's names is.
+    if (c->deciding) array_add(&c->file->decided_names, {name, at, found->first});
+    return found->first;
+}
+
+static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet);
+
 Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
     // The predeclared names, which no scope can take.
     Ast **found = table_get(&c->predeclared, name);
     if (found) return *found;
     // The file's own names, then its scope's. A guess is kept for when no
     // import has the name.
-    Ast *guess = nullptr;
+    Imported_Name imported = {};
     s32 scope = check_scope_of(c, at.file);
     bool known_file = at.file >= 0 && at.file < c->file_names.count;
     if (known_file) {
         found = table_get(&c->file_names[at.file], name);
         if (found && !is_guessed_entry(*found)) return *found;
-        if (found) guess = *found;
+        if (found) imported.guess = *found;
     }
     if (scope < c->check_scopes.count) {
         found = table_get(&c->check_scopes[scope].names, name);
         if (found && !is_guessed_entry(*found)) return *found;
-        if (found && !guess) guess = *found;
+        if (found && !imported.guess) imported.guess = *found;
     }
-    // The imports' public names, the file's and its scope's together: the
-    // first two different declarations in load order, a module imported
-    // twice giving one.
-    Ast *first = nullptr, *second = nullptr;
-    for (s32 pass = 0; pass < 2; pass++) {
-        Array<s32> *imports = nullptr;
-        if (pass == 0 && at.file >= 0 && at.file < c->file_imports.count) imports = &c->file_imports[at.file];
-        if (pass == 1 && scope < c->check_scopes.count) imports = &c->check_scopes[scope].imports;
-        for (s64 i = 0; imports && i < imports->count; i++) {
-            Ast *decl = public_name(c, (*imports)[i], name);
-            if (!decl || decl == first || decl == second) continue;
-            if (is_guessed_entry(decl)) {
-                if (!guess) guess = decl;
-                continue;
-            }
-            if (!first || ast_before(c->file, decl->pos, first->pos)) {
-                second = first;
-                first = decl;
-            } else if (!second || ast_before(c->file, decl->pos, second->pos)) {
-                second = decl;
-            }
-        }
-    }
-    if (second && !quiet) {
-        say_ambiguous(c, name, at, first, second);
-        return nullptr;
-    }
-    if (first) {
-        // A branch may yet hide it or bring another (check_decided_names).
-        // Nothing found above can change so: a second declaration of a name
-        // in its own set is an error of its own (declare_top_level), as one
-        // of Preload's names is.
-        if (c->deciding) array_add(&c->file->decided_names, {name, at, first});
-        return first;
-    }
-    if (guess) return guess;
+    // The imports' public names, the file's and its scope's together.
+    if (at.file >= 0 && at.file < c->file_imports.count) look_in_imports(c, &c->file_imports[at.file], name, &imported);
+    if (scope < c->check_scopes.count) look_in_imports(c, &c->check_scopes[scope].imports, name, &imported);
+    if (imported.first) return the_import_that_has(c, name, at, quiet, &imported);
+    if (imported.guess) return imported.guess;
     // Preload's, which every scope sees.
     s32 preload = c->file->preload_scope;
-    return preload != scope ? public_name(c, preload, name) : nullptr;
+    Ast *preloads = preload != scope ? public_name(c, preload, name) : nullptr;
+    // Then, for a condition in a file a branch read, what its imports show.
+    if (preloads || !c->deciding || at.file < c->file->base_files) return preloads;
+    return name_since_the_base(c, name, at, quiet);
 }
 
 // The top-level declaration `e`, written as a name (check_expr.cpp's
@@ -5995,6 +6012,14 @@ static Type *new_struct_type(Checker *c, Ast_Struct *s) {
     return t;
 }
 
+// Adds scope `scope` to `imports`, unless it's there.
+static void add_import(Array<s32> *imports, s32 scope) {
+    for (s64 i = 0; i < imports->count; i++) {
+        if ((*imports)[i] == scope) return;
+    }
+    array_add(imports, scope);
+}
+
 // Each file's file-only #imports and each scope's #imports (spec 2.14), from
 // the tree's loads: an #import, or a #load that is one, of a module whose
 // scope the loader gave it (Ast_Load.imports); an #import after #scope_file
@@ -6002,7 +6027,8 @@ static Type *new_struct_type(Checker *c, Ast_Struct *s) {
 // (Check_Scope.imports). Each scope is listed once, and a scope's import of
 // itself, a module's #import of its own name, adds nothing. A named import,
 // J :: #import "json";, imports nothing plainly: json's names are J.x
-// alone. A decider knows the loads read when it was made.
+// alone. A decider knows the loads read when it was made here, and those of
+// the files the branches read apart (Checker.joined_scopes).
 static void declare_imports(Checker *c) {
     Ast_File *file = c->file;
     for (s64 i = 0; i < file->loads.count; i++) {
@@ -6014,10 +6040,7 @@ static void declare_imports(Checker *c) {
         // declare_top_level made a list for every file read.
         RIG_ASSERT(holder < c->file_imports.count);
         bool file_only = load->visibility == VISIBILITY_FILE;
-        Array<s32> *imports = file_only ? &c->file_imports[holder] : &c->check_scopes[scope].imports;
-        bool listed = false;
-        for (s64 k = 0; k < imports->count && !listed; k++) listed = (*imports)[k] == load->imports;
-        if (!listed) array_add(imports, load->imports);
+        add_import(file_only ? &c->file_imports[holder] : &c->check_scopes[scope].imports, load->imports);
     }
 }
 
@@ -6337,11 +6360,14 @@ void check_decide(Checker *c, Ast_If_Directive *first) {
 // decider has none.
 static void free_checker_fields(Checker *c) {
     table_free(&c->predeclared);
-    for (s64 i = 0; i < c->check_scopes.count; i++) {
-        table_free(&c->check_scopes[i].names);
-        array_free(&c->check_scopes[i].imports);
+    Array<Check_Scope> *all[] = {&c->check_scopes, &c->joined_scopes, &c->joined_files};
+    for (Array<Check_Scope> *scopes : all) {
+        for (s64 i = 0; i < scopes->count; i++) {
+            table_free(&(*scopes)[i].names);
+            array_free(&(*scopes)[i].imports);
+        }
+        array_free(scopes);
     }
-    array_free(&c->check_scopes);
     for (s64 i = 0; i < c->file_names.count; i++) table_free(&c->file_names[i]);
     array_free(&c->file_names);
     for (s64 i = 0; i < c->file_imports.count; i++) array_free(&c->file_imports[i]);
@@ -6542,25 +6568,50 @@ static void index_branch(Branch_Names *n, Ast_Block *block, Array<Ast_If_Directi
     }
 }
 
+// Adds `decl`, which declares `name` and joined the top level since the
+// base, to the index in `place`, and to the names that joined its scope, or
+// its file when it's #scope_file (Checker.joined_scopes, joined_files): the
+// first of a name, a guess giving way to any other (Ast_Proc.is_guess).
+static void index_joined_name(Checker *c, Branch_Name_Place place, String name, Ast *decl) {
+    index_branch_name(&c->branch_names, place, name, decl);
+    s32 file = decl->pos.file;
+    bool file_only = ast_visibility(decl) == VISIBILITY_FILE;
+    Check_Scope *joined = file_only ? &c->joined_files[file] : &c->joined_scopes[check_scope_of(c, file)];
+    Ast **found = table_get(&joined->names, name);
+    if (!found || is_guessed_entry(*found)) table_put(&joined->names, name, decl);
+}
+
 // Adds to the index what the tree gained since the last look: the
-// declarations that joined the top level, named imports among them, then
+// declarations that joined the top level, named imports among them, and the
+// #imports that did in files the branches read (Checker.joined_scopes), then
 // every branch of every top-level #if read, the nested #ifs' through a
 // worklist rather than by recursion, and an else #if chain along a loop: a
 // chain of generated arms may be long (parse_if says why).
 static void index_branches(Checker *c) {
     Ast_File *file = c->file;
     Branch_Names *n = &c->branch_names;
+    // The program's scope alone in a tree no loader made, as in declare_top_level.
+    s64 scopes = file->scopes.count ? file->scopes.count : 1;
+    while (c->joined_scopes.count < scopes) array_add(&c->joined_scopes, Check_Scope{});
+    while (c->joined_files.count < c->diag->files.count) array_add(&c->joined_files, Check_Scope{});
     for (; n->procs < file->procs.count; n->procs++) {
         Ast_Proc *proc = file->procs[n->procs];
-        index_branch_name(n, BRANCH_NAME_PROC, proc->name, proc);
+        index_joined_name(c, BRANCH_NAME_PROC, proc->name, proc);
     }
     for (; n->globals < file->globals.count; n->globals++) {
         Ast *global = file->globals[n->globals];
-        index_branch_name(n, BRANCH_NAME_GLOBAL, declared_name(global), global);
+        index_joined_name(c, BRANCH_NAME_GLOBAL, declared_name(global), global);
     }
     for (; n->loads < file->loads.count; n->loads++) {
         Ast_Load *load = file->loads[n->loads];
-        if (load->alias.count) index_branch_name(n, BRANCH_NAME_LOAD, load->alias, load);
+        if (load->alias.count) {
+            index_joined_name(c, BRANCH_NAME_LOAD, load->alias, load);
+        } else if (load->imports >= 0 && !load->in_branch) {
+            s32 holder = load->pos.file;
+            bool file_only = load->visibility == VISIBILITY_FILE;
+            Check_Scope *joined = file_only ? &c->joined_files[holder] : &c->joined_scopes[check_scope_of(c, holder)];
+            add_import(&joined->imports, load->imports);
+        }
     }
     Array<Ast_If_Directive *> work = {};
     for (; n->ifs < file->ifs.count; n->ifs++) {
@@ -6576,6 +6627,45 @@ static void index_branches(Checker *c) {
         }
     }
     array_free(&work);
+}
+
+// The declaration `name` means at `at`, in a file a branch's #load or
+// #import read, when what a decider knew from the start has none for it
+// (check_top_level_name): one of the base's all the same, outside every #if
+// (spec 4.9), which an #import written outside every #if shows at's file, in
+// that file or in another of its scope a branch read; or a named import, C,
+// there, of a module of the base's, to reach one by, C.DEBUG. Null for a name
+// that joined the top level through a branch, which check_in_a_branch then
+// says: one of at's own scope, which hides an import's as ever, or one that
+// a module it imports has; and null for none's. What the branches taken from
+// here on change of a name found so is told at the end
+// (check_decided_names), as of any an import had.
+static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet) {
+    index_branches(c);
+    s32 scope = check_scope_of(c, at.file);
+    Check_Scope *in_file = &c->joined_files[at.file], *in_scope = &c->joined_scopes[scope];
+    Ast **own = table_get(&in_file->names, name);
+    if (!own) own = table_get(&in_scope->names, name);
+    if (own && !is_guessed_entry(*own)) {
+        if ((*own)->kind != AST_LOAD) return nullptr;
+        Ast_Load *module = (Ast_Load *)*own;
+        return !module->in_branch && module->imports < c->check_scopes.count ? module : nullptr;
+    }
+    // The base's imports of the scope show nothing of the base's by the name,
+    // but a branch may have given one of them the name since.
+    Array<s32> *of_the_base = scope < c->check_scopes.count ? &c->check_scopes[scope].imports : nullptr;
+    Array<s32> *imports[] = {&in_file->imports, &in_scope->imports, of_the_base};
+    Imported_Name imported = {};
+    for (Array<s32> *scopes : imports) {
+        for (s64 i = 0; scopes && i < scopes->count; i++) {
+            s32 other = (*scopes)[i];
+            Ast **joined = table_get(&c->joined_scopes[other].names, name);
+            if (!joined || (*joined)->kind == AST_LOAD || is_guessed_entry(*joined)) continue;
+            if (public_in(ast_visibility(*joined), other)) return nullptr;
+        }
+        if (scopes) look_in_imports(c, scopes, name, &imported);
+    }
+    return imported.first ? the_import_that_has(c, name, at, quiet, &imported) : imported.guess;
 }
 
 // The #load or #import in a top-level #if's branch that brought file `file`
