@@ -21,6 +21,13 @@
 // a device, which could make the reading wait forever.
 bool os_read_file(Arena *a, String path, String *out);
 
+// `size` bytes, all zero, in pages of their own, which take no memory until
+// they're touched; null when there's no room for them. Windows: VirtualAlloc,
+// as the calloc rig has there, LLVM's libraries' own, writes every byte.
+// Linux: calloc, which gives a large block so.
+void *os_zeroed_pages(u64 size);
+void os_free_pages(void *pages);
+
 // The file's bytes as os_read_file would read them, but a part at a time,
 // each given to `take` with `context` as it's read, never all at once: for
 // a file too big to hold whole, a cached tree's (up to 1 GiB) hashed back

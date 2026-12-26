@@ -80,8 +80,10 @@ struct Diagnostics {
     s64 error_count;
     String context;  // given, copied, to every error recorded while it's set (Diagnostic.context);
                      // empty: none. The checker sets it to the chain of the instance being checked
-                     // (check_generic.cpp's enter_instance), and lowering to the chain of the
-                     // instance whose body it lowers (lower.cpp's lower_body)
+                     // (check_generic.cpp's enter_instance), lowering to the chain of the instance
+                     // whose body it lowers (lower.cpp's lower_body), and the backend, for an error
+                     // of a frame too large, to its procedure's (llvm_backend.cpp's
+                     // say_frame_too_big)
     void (*at_exit)(void *data);  // called with at_exit_data by the atexit handler
                                   // (diag_print_at_exit) before it sorts and prints the messages;
                                   // null: nothing. check() sets it while it runs, to withdraw first

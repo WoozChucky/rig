@@ -53,8 +53,9 @@ static const bool HOST_IS_MACOS = false;
 // gave out stays valid until arena_reset or arena_free.
 struct Arena_Block {
     Arena_Block *next;
-    u64 size;  // bytes after the header
-    u64 used;  // of those, how many are taken, alignment padding included
+    u64 size;       // bytes after the header
+    u64 used;       // of those, how many are taken, alignment padding included
+    bool is_pages;  // its memory is os_zeroed_pages', not the heap's: only for a large request
 };
 
 struct Arena {

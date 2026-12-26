@@ -51,7 +51,11 @@
 // copy in .build/libs/K), into OUTPUT, by default NAME.exe or NAME in the
 // current directory, NAME being FILE.rig's name (the main file's) without its
 // directory and .rig, and copies each dynamic library of the program's own next
-// to it (exit 0, or 1 when a copy fails).
+// to it (exit 0, or 1 when a copy fails). A procedure's frame or a program too
+// large for the system (spec 9.4) is an error found while the object is
+// written, or by the link, whose executable is then removed: printed as the
+// others are, but for a program its C makes too large, which has no place
+// (exit 1).
 //
 // The checker runs the program's expression #runs while it checks, where it
 // first needs their values (spec 7.8), in rig check too: what they print
@@ -977,6 +981,27 @@ static bool make_executable_directory(String executable) {
     return !directory.count || os_file_kind(directory) == FILE_KIND_DIRECTORY || os_make_directories(directory);
 }
 
+// os_read_file_parts' `take` for outgrown: a program's headers are in its
+// file's first part.
+static bool take_image_size(void *context, String part) {
+    *(s64 *)context = program_image_size(part);
+    return false;
+}
+
+// Whether the program takes more memory than target_memory_limit, where
+// llvm_emit_object couldn't tell from the program's own variables:
+// - A linked Windows or macOS program says in its file what it takes, its
+//   code and any C objects' variables included.
+// - On Linux the linker fails with "relocation R_X86_64_PC32 out of range:
+//   2147526838 is not in ..." when code can't reach a variable, one after
+//   gigabytes of zeroed ones: the program's, or a C object's.
+static bool outgrown(Arena *a, Target t, String executable, bool linked, String error) {
+    if (!linked) return strstr(string_cstr(a, error), "out of range: ") != nullptr;
+    s64 size = 0;
+    if (t != TARGET_LINUX_X64) os_read_file_parts(executable, take_image_size, &size);
+    return size > target_memory_limit(t);
+}
+
 // c's checked and run program, lowered (compilation_lower) with
 // bounds_checks, written by LLVM, optimised with `optimize` (spec 10.2), to
 // the object file `object` in the directory `objects`, made if it isn't
@@ -986,19 +1011,23 @@ static bool make_executable_directory(String executable) {
 // choose_linking chose them, Windows' import libraries made in
 // objects/imports; the dynamic ones it ships are then copied next to the
 // executable (copy_libraries). Returns the exit code. Lowering's errors are
-// printed as diagnostics, and nothing is written; the rest are said as
-// "rig: error: ...", a copy that failed with `workspace` before it, empty
-// for rig build's program, "workspace 'NAME': " for a workspace's, as a
-// build program's workspaces may each copy libraries. c->times gets LLVM's
-// parts' times (Llvm_Times) and linking's, the copies' included, added to
+// printed as diagnostics, and nothing is written; those of a program that
+// takes more memory than it can (llvm_emit_object, outgrown) are too, and
+// make no executable. The rest are said as "rig: error: ...", that of a
+// program too large only by its C objects' variables too, as it has no
+// place, and a copy that failed with `workspace` before it, empty for rig
+// build's program, "workspace 'NAME': " for a workspace's, as a build
+// program's workspaces may each copy libraries. c->times gets LLVM's parts'
+// times (Llvm_Times) and linking's, the copies' included, added to
 // choosing's, and says it was lowered, and optimised when it was.
 //
 // The executable's directory is made (make_executable_directory) once the
-// program has lowered, so a build with errors makes none, and before
-// `objects`, so one that can't be made ("rig: error: cannot create 'DIR':
-// MESSAGE", DIR being path_directory's) leaves nothing written; every file
-// written after it, the program, its PDB and the libraries' copies, has
-// its directory then.
+// program has lowered, so a build with errors found before then makes none
+// (that a program is too large is found after it), and before `objects`, so
+// one that can't be made ("rig: error: cannot create 'DIR': MESSAGE", DIR
+// being path_directory's) leaves nothing written; every file written after
+// it, the program, its PDB and the libraries' copies, has its directory
+// then.
 static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, String objects, String object,
                          Array<String> links, Array<Link_Library> libraries, String executable, String workspace) {
     // stdout is buffered when it's a pipe: what the #runs printed comes out
@@ -1024,16 +1053,20 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
     }
     String error = {};
     Llvm_Times llvm = {};
-    bool emitted = llvm_emit_object(module, target, object, optimize, a, &error, &llvm);
+    s64 errors = c->d.error_count;
+    bool emitted = llvm_emit_object(module, target, object, optimize, a, &error, &llvm, &c->d);
     c->times.lowered = true;
     c->times.optimised = optimize;
     c->times.phases[PHASE_LLVM_MODULE] = llvm.module;
     c->times.phases[PHASE_OPTIMISING] = llvm.optimising;
     c->times.phases[PHASE_OBJECT] = llvm.object;
+    if (c->d.error_count > errors) {
+        compilation_print(c);
+        return 1;
+    }
     if (!emitted) {
-        // LLVM's message is the system's alone ("permission denied"); the
-        // path says which file.
-        fprintf(stderr, "rig: error: cannot write '" STR_FMT "': " STR_FMT "\n", STR_ARG(object), STR_ARG(error));
+        // The object that can't be written, or LLVM's reason to make none.
+        fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
         return 1;
     }
     // Each --link file is given by its absolute path (os_absolute_path), the
@@ -1046,6 +1079,20 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
     s64 start = os_nanoseconds();
     bool linked = link_executable(a, target, object_files, libraries, objects, executable, &error);
     array_free(&object_files);
+    if (outgrown(a, target, executable, linked, error)) {
+        String reason = {};
+        llvm_say_too_big(module, target, a, &reason, &c->d);
+        bool has_place = c->d.error_count > errors;
+        if (linked) os_remove_tree(executable);
+        // With no place it's a C object's variables that are too large. A
+        // linker that failed names the object, so its words stay, below.
+        if (linked || has_place) {
+            c->times.phases[PHASE_LINKING] += os_nanoseconds() - start;
+            if (!has_place) fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(reason));
+            compilation_print(c);
+            return 1;
+        }
+    }
     if (!linked) {
         c->times.phases[PHASE_LINKING] += os_nanoseconds() - start;
         // The linker's own output, or what's missing, then rig's verdict.

@@ -1,0 +1,5 @@
+Table :: struct { count: int; bytes: [5000000000]u8; }
+
+TABLE :: Table.{count = 1};
+
+main :: () { i := 1; first := TABLE.bytes[i]; }
