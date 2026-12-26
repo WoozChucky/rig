@@ -626,6 +626,8 @@ TEST(lsp_child_takes_only_the_death_signal) {
     // the new thread has run at all, and then the death signal, whose
     // handler kills the child's group. A thread that blocked nothing for a
     // moment would take the SIGUSR1 there, and the child would die of it.
+    // The child's own thread must have its mask back first, for a #run's
+    // signals to reach it: it exits with 1 when SIGUSR1 is still blocked.
     Arena a = arena_make();
     Array<String> argv = child_argv(&a, "signalled");
     Process_Result result = {};

@@ -89,7 +89,7 @@
 
 **Files:** src/lsp_os_linux.cpp (`lsp_check_watch_server`, new; `lsp_check_stdio`), src/lsp_os.h (comment); tests/unit/unit.cpp (`--lsp-child tell`), tests/unit/test_lsp_os.cpp (comment).
 
-- [x] **Step 1: the test.** `--lsp-child tell` blocks every signal once its grandchild has started, and takes each with `sigwait`, as a `#run`'s C may (not on Windows). `lsp_child_dies_with_the_server` then fails: the child outlives its server. `lsp_child_takes_only_the_death_signal`: `--lsp-child signalled` blocks every signal as soon as `lsp_check_stdio` returns, and sends itself SIGUSR1, then SIGTERM, which must be what ends it. With a thread that blocks the signals itself it failed 198 times of 200.
+- [x] **Step 1: the test.** `--lsp-child tell` blocks every signal once its grandchild has started, and takes each with `sigwait`, as a `#run`'s C may (not on Windows). `lsp_child_dies_with_the_server` then fails: the child outlives its server. `lsp_child_takes_only_the_death_signal`: `--lsp-child signalled` blocks every signal as soon as `lsp_check_stdio` returns, exits with 1 if SIGUSR1 already was, and sends itself SIGUSR1, then SIGTERM, which must be what ends it. With a thread that blocks the signals itself it failed 198 times of 200.
 - [x] **Step 2: the code.** `lsp_check_stdio` sets the handler, blocks every signal but SIGTERM, asks for the death signal, checks that the server is still the parent, starts the thread with `lsp_thread_start`, then puts its own mask back.
 - [x] **Step 3:** `bin/unit-tests lsp_child`: 26 passed. **Commit.**
 

@@ -384,10 +384,11 @@ static int helper_mode(int argc, char **argv) {
         //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
         //             on stdout, exit 0 (test_os.cpp's os_run_for runs it
         //             too);
-        //   signalled  (Linux) as rig lsp-check starts, then, at once,
-        //             every signal blocked, as a #run's C may block them,
-        //             and a SIGUSR1 and a SIGTERM sent to itself: the
-        //             second should end it, and its group;
+        //   signalled  (Linux) as rig lsp-check starts, exit 1 if that left
+        //             SIGUSR1 blocked, then, at once, every signal blocked,
+        //             as a #run's C may block them, and a SIGUSR1 and a
+        //             SIGTERM sent to itself: the second should end it, and
+        //             its group;
         //   index DIR [MS]  the index the test wrote for the program: MS
         //             milliseconds (none without it), then DIR/NAME.json
         //             on stdout and DIR/NAME.err, when there is one, on
@@ -532,9 +533,13 @@ static int helper_mode(int argc, char **argv) {
                 fprintf(stderr, "can't set stdout aside: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
                 return 1;
             }
-            sigset_t all;
+            sigset_t all, before;
             sigfillset(&all);
-            pthread_sigmask(SIG_BLOCK, &all, nullptr);
+            pthread_sigmask(SIG_BLOCK, &all, &before);
+            if (sigismember(&before, SIGUSR1)) {
+                fprintf(stderr, "SIGUSR1 left blocked\n");
+                return 1;
+            }
             kill(getpid(), SIGUSR1);
             kill(getpid(), SIGTERM);
             for (;;) pause();
