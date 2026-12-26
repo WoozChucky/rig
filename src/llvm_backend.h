@@ -69,10 +69,10 @@ const s64 FRAME_MAX_SIZE = ((s64)1 << 31) - 128;
 
 // Says that m's program takes more than target_memory_limit(t): "the
 // program and its variables take more than 1996488704 bytes, the most
-// Windows runs", at the largest of its variables and constants. In *error,
-// and to `d` when it's given, but not when they take less than half of
-// that: a C object's variables do then, and no place in the source is at
-// fault.
+// Windows runs", at the largest of its variables and constants, those the
+// optimiser removed left out (Ir_Global.is_removed). In *error, and to `d`
+// when it's given, but not when they take less than half of that: a C
+// object's variables do then, and no place in the source is at fault.
 void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnostics *d);
 
 // The LLVM module as text (LLVMPrintModuleToString), optimised when

@@ -99,6 +99,7 @@
 - **Two kinds of program that run today are refused.** On Linux with an unlimited stack: one with a frame of 2 GiB or more that only uses constant indices or pointers, and one with a frame in the last 128 bytes below that. LLVM gives no way to tell the first from those it compiles wrong.
 - A procedure that is never called is refused too, when it isn't removed by `--optimize`: LLVM makes its code all the same.
 - On Linux, constants or initialised data just under 2 GiB (less than the code's own size) may still be past reach. The linker then says so and it's this error, but for C's call table (Fact 7), whose distance it doesn't check.
+- In an optimised program a frame's error may be at a variable the optimiser removed: LLVM says the frame's size, not what is left in it. For the program's own size only the globals LLVM still has count, and are where the error may be.
 - `expected.macos.err` and the number for macOS come from documentation. No Mac ran them.
 - A Windows image refused once it's linked leaves its object file and the PDB the linker wrote, a few hundred KB, as a later build overwrites them.
 
@@ -219,6 +220,7 @@ void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnosti
     s64 total = 0;
     for (s64 i = 0; i < m->globals.count; i++) {
         Ir_Global *g = &m->globals[i];
+        if (g->is_removed) continue;
         total += g->size;
         if (g->pos.line > 0 && (!largest || g->size > largest->size)) largest = g;
     }
@@ -369,7 +371,8 @@ static s64 data_size(Backend *b, Ir_Module *m) {
     for (s64 i = 0; i < m->globals.count; i++) {
         String name = b->global_names[i];
         LLVMValueRef global = LLVMGetNamedGlobalWithLength(b->module, (const char *)name.data, (size_t)name.count);
-        if (!global) continue;  // the optimiser removed it
+        m->globals[i].is_removed = !global;  // by the optimiser
+        if (!global) continue;
         bool constant = LLVMIsGlobalConstant(global);
         if (b->target != TARGET_WINDOWS_X64 && !constant && LLVMIsNull(LLVMGetInitializer(global))) continue;
         s64 size = (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(global));
@@ -401,7 +404,9 @@ static s64 windows_image_size(String path) {
 static bool outgrown(Arena *a, Ir_Module *m, Target t, String executable, bool linked, String error) {
     if (linked) return t == TARGET_WINDOWS_X64 && windows_image_size(executable) > target_memory_limit(t);
     s64 size = 0;
-    for (s64 i = 0; i < m->globals.count; i++) size += m->globals[i].size;
+    for (s64 i = 0; i < m->globals.count; i++) {
+        if (!m->globals[i].is_removed) size += m->globals[i].size;
+    }
     return size > target_memory_limit(t) / 2 && strstr(string_cstr(a, error), "out of range");
 }
 ```
@@ -448,7 +453,7 @@ static void *big_alloc(Arena *a, u64 size, u64 align, u64 needed) {
 
   > `rig build` refuses a program that takes more memory than one can, and leaves no executable. It finds out as it makes the program, so `rig check` says nothing of it, and what the optimiser removes from an optimised program counts for nothing:
   >
-  > - **The stack.** A procedure's stack frame, which holds its variables and its statements' temporaries (section 10.3), is at most 2147483520 bytes, 128 less than 2 GiB, on every system: `'main' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have`. It is said once for each such procedure, at its largest variable, or at the statement that needs the memory (a call's result, an argument's copy), followed in an instance by its chain (section 7.11); in an optimised program, at the procedure's name when most of the frame is that of procedures inlined into it. A smaller frame may still be more than the stack the system gives the program, 1 MiB on Windows and usually 8 MiB on Linux and macOS: the program then fails as it calls the procedure, as a C program would.
+  > - **The stack.** A procedure's stack frame, which holds its variables and its statements' temporaries (section 10.3), is at most 2147483520 bytes, 128 less than 2 GiB, on every system: `'main' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have`. It is said once for each such procedure, at its largest variable, or at the statement that needs the memory (a call's result, an argument's copy), followed in an instance by its chain (section 7.11); in an optimised program, at the procedure's name when most of the frame is that of procedures inlined into it, and the largest variable may be one the optimiser removed. A smaller frame may still be more than the stack the system gives the program, 1 MiB on Windows and usually 8 MiB on Linux and macOS: the program then fails as it calls the procedure, as a C program would.
   > - **The program.** On Windows, the code, the global variables and the constants of a program, its C libraries' included, take at most 1996488704 bytes together: Windows starts no larger one. On Linux, code reaches a global variable by a signed 32-bit distance: the constants, which come before the code, take at most 2 GiB, the variables whose first value isn't all zeros, after it, 2 GiB more (a constant that holds an address counts with them), and a variable of zeros, which comes after those, in the order declared, starts within 2 GiB of the code that uses it, wherever it ends. On macOS that distance is 4 GiB. A program past its system's limit is `the program and its variables take more than 1996488704 bytes, the most Windows runs`, or, on the other systems, `the program and its variables take more than 2147483648 bytes, the most its code can reach`, at the largest of its variables and constants; when a C library's variables are most of it, it is said after `rig: error: `, with no place.
 
   - 3.11, after the limit of a type: "A program's variables have less room than that: section 9.4 says how much."

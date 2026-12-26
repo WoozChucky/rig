@@ -466,6 +466,8 @@ struct Ir_Global {
                             // the compiler makes
     String debug_scope;     // a Rig global's namespace for a debugger: its module's name; empty for
                             // the program's and Preload's, and for what the compiler makes (spec 10.7)
+    bool is_removed;        // the optimiser removed it, so the program doesn't have it: set by
+                            // llvm_emit_object, for llvm_say_too_big
 };
 
 // How a parameter or result narrower than 32 bits widens, by its Rig type's

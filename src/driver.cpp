@@ -1007,7 +1007,9 @@ static s64 windows_image_size(String path) {
 static bool outgrown(Arena *a, Ir_Module *m, Target t, String executable, bool linked, String error) {
     if (linked) return t == TARGET_WINDOWS_X64 && windows_image_size(executable) > target_memory_limit(t);
     s64 size = 0;
-    for (s64 i = 0; i < m->globals.count; i++) size += m->globals[i].size;
+    for (s64 i = 0; i < m->globals.count; i++) {
+        if (!m->globals[i].is_removed) size += m->globals[i].size;
+    }
     return size > target_memory_limit(t) / 2 && strstr(string_cstr(a, error), "out of range: ");
 }
 

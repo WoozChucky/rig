@@ -186,22 +186,27 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
     // A program whose variables take more than the system loads, or than its
     // code reaches, can't run (spec 9.4): said before a byte is written,
     // `table` with a first value that isn't all zeros being 5 GB of the
-    // file. Elsewhere than on Windows a zeroed variable takes no part in it:
-    // the linker says when one can't be reached. What the optimiser removes
-    // counts nowhere.
+    // file. It's reported at the largest of them. Elsewhere than on Windows
+    // a zeroed variable takes no part in it: the linker says when one can't
+    // be reached. What the optimiser removes counts nowhere, and isn't where
+    // the error is.
     static const struct {
         const char *source;
         bool optimize;
         s64 windows, linux_x64, macos;  // the limit the message says; 0: it's written
+        const char *at;                 // the error's line and column
     } cases[] = {
-        {"T :: struct { n: int; b: [5000000000]u8; } table: T = .{n = 1}; main :: () { table.n = 2; }", false,
-         1996488704, 2147483648, 4294967296},
-        {"T :: struct { n: int; b: [5000000000]u8; } K :: T.{n = 1}; main :: () { i := 1; b := K.b[i]; }", false,
-         1996488704, 2147483648, 4294967296},
-        {"table: [1996488705]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 0},
-        {"a: [1000000000]u8; b: [1000000000]u8; main :: () { a[0] = 2; }", false, 1996488704, 0, 0},
-        {"table: [1996488704]u8; main :: () { table[0] = 2; }", false, 0, 0, 0},
-        {"table: [5000000000]u8; main :: () { table[0] = 2; }", true, 0, 0, 0},
+        {"T :: struct { n: int; b: [5000000000]u8; }\ntable: T = .{n = 1};\nmain :: () { table.n = 2; }", false,
+         1996488704, 2147483648, 4294967296, "2:1"},
+        {"T :: struct { n: int; b: [5000000000]u8; }\nK :: T.{n = 1};\nmain :: () { i := 1; b := K.b[i]; }", false,
+         1996488704, 2147483648, 4294967296, "2:1"},
+        {"table: [1996488705]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 0, "1:1"},
+        {"a: [900000000]u8;\nb: [1100000000]u8;\nmain :: () { a[0] = 2; }", false, 1996488704, 0, 0, "2:1"},
+        {"table: [1996488704]u8; main :: () { table[0] = 2; }", false, 0, 0, 0, ""},
+        {"table: [5000000000]u8; main :: () { table[0] = 2; }", true, 0, 0, 0, ""},
+        {"take :: (p: *u8) #foreign libc;\nunused: [3000000000]u8;\ntable: [2500000000]u8;\n"
+         "main :: () { take(*table[0]); }",
+         true, 1996488704, 0, 0, "3:1"},
     };
     Arena a = arena_make();
     os_make_directory(str(".build"));
@@ -214,16 +219,21 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
                                                 : cases[i].macos;
             remove(path);
             String error = {};
+            Diagnostics d = {};
             Ir_Module *m = lower_source(&a, cases[i].source, (Target)t);
-            CHECK_EQ(llvm_emit_object(m, (Target)t, str(path), cases[i].optimize, &a, &error), limit == 0);
+            CHECK_EQ(llvm_emit_object(m, (Target)t, str(path), cases[i].optimize, &a, &error, nullptr, &d),
+                     limit == 0);
             CHECK_EQ(os_file_exists(str(path)), limit == 0);
-            String expected = {};
+            String expected = {}, reported = {};
             if (limit) {
                 expected = string_printf(&a, "the program and its variables take more than %lld bytes, the most %s",
                                          (long long)limit,
                                          t == TARGET_WINDOWS_X64 ? "Windows runs" : "its code can reach");
+                reported = string_printf(&a, "%s: " STR_FMT "\n", cases[i].at, STR_ARG(expected));
             }
             CHECK_STR(error, string_cstr(&a, expected));
+            CHECK_STR(messages(&a, &d), string_cstr(&a, reported));
+            diag_free(&d);
         }
     }
     remove(path);
