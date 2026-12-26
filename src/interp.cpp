@@ -645,11 +645,11 @@ static thread_local jmp_buf *interp_c_call;
 //
 // Anywhere else no call of the run's is to blame, or nothing can be gone
 // back to: a thread C made, a fiber on Windows (os_leave_c_call), a signal
-// that comes while Rig code runs or on another thread, a handler that runs
-// as the process ends, a stream's write function when the compiler flushes
-// C's streams. The process ends there, with one line on stderr and status
-// 1, the diagnostics found so far not printed: another thread may be
-// changing them.
+// that comes while Rig code runs, after the run has ended or on another
+// thread, a handler that runs as the process ends, a stream's write function
+// when the compiler flushes C's streams. The process ends there, with one
+// line on stderr and status 1, the diagnostics found so far not printed:
+// another thread may be changing them.
 //
 // It ends there too when the call is of C's exit and the diagnostics have
 // been printed (diag_at_exit_began): exit goes on after that, to a loaded
