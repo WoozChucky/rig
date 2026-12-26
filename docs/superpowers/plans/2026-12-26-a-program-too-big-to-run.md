@@ -32,7 +32,7 @@
 
 5. **There is no limit on one zeroed variable.** One of 3e9, 2^32 or 5e9 bytes, last in the program, runs and reads and writes both ends. Only its *start* must be within 2 GiB of the code, as an element's address is worked out in 64 bits.
 6. A variable used *after* 2 GiB of zeroed ones can't be reached. The linker fails with `relocation R_X86_64_PC32 out of range`, a page of its words, and exit 1. `#import "Basic"` has such variables, so the issue's 3 GB global fails there and runs without it.
-7. **More than 2 GiB of initialised data links and doesn't run.** The table C calls go through comes after `.data`, and the linker doesn't check that distance: at 0x90000000 it exits with 0 and the program crashes at its first C call, at 0x70000000 it runs. So none can depend on it. Such data is also written whole to the object and the executable: a `struct { n: int; b: [1000000000000]u8; }` with `n = 1` asks for a terabyte of disk.
+7. **More than 2 GiB of initialised data links and doesn't run.** The table C calls go through comes after `.data`, and the linker doesn't check that distance: at 0x90000000 it exits with 0 and the program crashes at its first C call, at 0x70000000 it runs. So none can depend on it. Such data is also written whole to the object and the executable: a `struct { n: int; b: [1000000000000]u8; }` with `n = 1` asks for a terabyte of disk. Constants don't add to it: they come before the code, which reaches 2 GiB either way, so 1.2 GB of each runs. Those that hold an address are after it, with the variables.
 
 **macOS (arm64), from documentation only.** `ADRP` reaches 4 GiB either way, and the linker says `is out of range` past it.
 
@@ -98,7 +98,7 @@
 
 - **Two kinds of program that run today are refused.** On Linux with an unlimited stack: one with a frame of 2 GiB or more that only uses constant indices or pointers, and one with a frame in the last 128 bytes below that. LLVM gives no way to tell the first from those it compiles wrong.
 - A procedure that is never called is refused too, when it isn't removed by `--optimize`: LLVM makes its code all the same.
-- On Linux, constants and initialised data together just under 2 GiB (less than the code's own size) may still be past reach. The linker then says so and it's this error, but for C's call table (Fact 7), whose distance it doesn't check.
+- On Linux, constants or initialised data just under 2 GiB (less than the code's own size) may still be past reach. The linker then says so and it's this error, but for C's call table (Fact 7), whose distance it doesn't check.
 - `expected.macos.err` and the number for macOS come from documentation. No Mac ran them.
 - A Windows image refused once it's linked leaves its object file and the PDB the linker wrote, a few hundred KB, as a later build overwrites them.
 
@@ -363,20 +363,25 @@ main :: () { table.bytes[0] = 1; }
 - [ ] **Step 4: `src/llvm_backend.cpp`.** Before `struct Emission` (not in Task 1, where nothing calls it, a warning):
 
 ```cpp
-static s64 data_size(Backend *b) {
+static s64 data_size(Backend *b, Ir_Module *m) {
     LLVMTargetDataRef layout = LLVMGetModuleDataLayout(b->module);
-    s64 size = 0;
-    for (LLVMValueRef g = LLVMGetFirstGlobal(b->module); g; g = LLVMGetNextGlobal(g)) {
-        LLVMValueRef first = LLVMGetInitializer(g);
-        bool zeroed = first && LLVMIsNull(first) && !LLVMIsGlobalConstant(g);
-        if (!first || (zeroed && b->target != TARGET_WINDOWS_X64)) continue;
-        size += (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(g));
+    s64 before = 0, after = 0;
+    for (s64 i = 0; i < m->globals.count; i++) {
+        String name = b->global_names[i];
+        LLVMValueRef global = LLVMGetNamedGlobalWithLength(b->module, (const char *)name.data, (size_t)name.count);
+        if (!global) continue;  // the optimiser removed it
+        bool constant = LLVMIsGlobalConstant(global);
+        if (b->target != TARGET_WINDOWS_X64 && !constant && LLVMIsNull(LLVMGetInitializer(global))) continue;
+        s64 size = (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(global));
+        if (constant && !m->globals[i].relocs.count) before += size;
+        else after += size;
     }
-    return size;
+    if (b->target == TARGET_WINDOWS_X64) return before + after;
+    return before > after ? before : after;
 }
 ```
 
-  In `llvm_emit_object`, after the optimiser and before anything is written, `if (ok && data_size(&b) > target_memory_limit(t)) { llvm_say_too_big(m, t, a, error, d); ok = false; }`.
+  `Backend.global_names` is made as `names` is, where each LLVM global is. In `llvm_emit_object`, after the optimiser and before anything is written, `if (ok && data_size(&b, m) > target_memory_limit(t)) { llvm_say_too_big(m, t, a, error, d); ok = false; }`.
 
 - [ ] **Step 5: `src/driver.cpp`.** Before `emit_and_link`:
 
@@ -444,7 +449,7 @@ static void *big_alloc(Arena *a, u64 size, u64 align, u64 needed) {
   > `rig build` refuses a program that takes more memory than one can, and leaves no executable. It finds out as it makes the program, so `rig check` says nothing of it, and what the optimiser removes from an optimised program counts for nothing:
   >
   > - **The stack.** A procedure's stack frame, which holds its variables and its statements' temporaries (section 10.3), is at most 2147483520 bytes, 128 less than 2 GiB, on every system: `'main' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have`. It is said once for each such procedure, at its largest variable, or at the statement that needs the memory (a call's result, an argument's copy), followed in an instance by its chain (section 7.11); in an optimised program, at the procedure's name when most of the frame is that of procedures inlined into it. A smaller frame may still be more than the stack the system gives the program, 1 MiB on Windows and usually 8 MiB on Linux and macOS: the program then fails as it calls the procedure, as a C program would.
-  > - **The program.** On Windows, the code, the global variables and the constants of a program, its C libraries' included, take at most 1996488704 bytes together: Windows starts no larger one. On Linux, code reaches a global variable by a signed 32-bit distance: the constants, and the variables whose first value isn't all zeros, take at most 2 GiB, and a variable of zeros, which comes after those, in the order declared, starts within 2 GiB of the code that uses it, wherever it ends. On macOS that distance is 4 GiB. A program past its system's limit is `the program and its variables take more than 1996488704 bytes, the most Windows runs`, or, on the other systems, `the program and its variables take more than 2147483648 bytes, the most its code can reach`, at the largest of its variables and constants; when a C library's variables are most of it, it is said after `rig: error: `, with no place.
+  > - **The program.** On Windows, the code, the global variables and the constants of a program, its C libraries' included, take at most 1996488704 bytes together: Windows starts no larger one. On Linux, code reaches a global variable by a signed 32-bit distance: the constants, which come before the code, take at most 2 GiB, the variables whose first value isn't all zeros, after it, 2 GiB more (a constant that holds an address counts with them), and a variable of zeros, which comes after those, in the order declared, starts within 2 GiB of the code that uses it, wherever it ends. On macOS that distance is 4 GiB. A program past its system's limit is `the program and its variables take more than 1996488704 bytes, the most Windows runs`, or, on the other systems, `the program and its variables take more than 2147483648 bytes, the most its code can reach`, at the largest of its variables and constants; when a C library's variables are most of it, it is said after `rig: error: `, with no place.
 
   - 3.11, after the limit of a type: "A program's variables have less room than that: section 9.4 says how much."
   - 9.3's table: `'main' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have` and `the program and its variables take more than 1996488704 bytes, the most Windows runs`, both 9.4.

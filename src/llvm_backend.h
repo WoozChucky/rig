@@ -54,8 +54,9 @@ const char *target_cpu(Target t);
 //   a little under the 2 GiB its file format allows.
 // - On Linux, code reaches a variable, and the C library through a table
 //   the linker puts after the initialised variables, by a signed 32-bit
-//   distance. A zeroed variable that starts within reach may end past it:
-//   its elements' addresses are worked out in 64 bits.
+//   distance. It reaches the constants, before it, as far the other way. A
+//   zeroed variable that starts within reach may end past it: its elements'
+//   addresses are worked out in 64 bits.
 // - On macOS, by a distance of up to 4 GiB (ADRP's).
 s64 target_memory_limit(Target t);
 

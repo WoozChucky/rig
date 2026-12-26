@@ -230,6 +230,44 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
     arena_free(&a);
 }
 
+TEST(llvm_sums_the_data_on_each_side_of_the_code) {
+    // Elsewhere than on Windows a program's constants and its variables with
+    // a first value don't count together (spec 9.4): Linux' linker puts the
+    // code between them, and it reaches as far to either side. A constant
+    // that holds an address lies with the variables there. Only summed: the
+    // object would be written, gigabytes of it.
+    static const struct {
+        const char *source;
+        bool windows, linux_x64, macos;  // whether it's more than the limit
+    } cases[] = {
+        {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; table: T = .{n = 1};\n"
+         "main :: () { i := 1; table.b[i] = K.b[i]; }",
+         true, false, false},
+        {"T :: struct { s: string; b: [1200000000]u8; } K :: T.{s = \"a\"}; table: T = .{s = \"a\"};\n"
+         "main :: () { i := 1; table.b[i] = K.b[i]; }",
+         true, true, false},
+        {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; L :: T.{n = 2};\n"
+         "main :: () { i := 1; b := K.b[i] + L.b[i]; }",
+         true, true, false},
+    };
+    Arena a = arena_make();
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            if (!target_is_built((Target)t)) continue;
+            bool over = t == TARGET_WINDOWS_X64 ? cases[i].windows
+                        : t == TARGET_LINUX_X64 ? cases[i].linux_x64
+                                                : cases[i].macos;
+            Backend b = {};
+            String error = {};
+            Ir_Module *m = lower_source(&a, cases[i].source, (Target)t);
+            CHECK(backend_build(&b, m, (Target)t, false, &a, &error));
+            CHECK_EQ(data_size(&b, m) > target_memory_limit((Target)t), over);
+            backend_free(&b);
+        }
+    }
+    arena_free(&a);
+}
+
 TEST(llvm_refuses_a_frame_too_big) {
     // A frame of 2 GiB, but for 128 bytes, or more, in which LLVM's code is
     // wrong (spec 9.4), on every system, and no object is left: a

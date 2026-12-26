@@ -131,6 +131,7 @@ struct Backend {
                               // never comes here)
     String *names;            // each procedure's name in LLVM, by IR index: its own, but where LLVM
                               // changed it, as one called memset; empty for one with no body
+    String *global_names;     // each global's name in LLVM, by IR index, as `names`
 };
 
 static LLVMTypeRef llvm_type(LLVMContextRef c, Ir_Type t) {
@@ -2494,6 +2495,7 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
     // then.
     LLVMContextRef c = b->context;
     LLVMValueRef *globals = arena_new_array<LLVMValueRef>(a, m->globals.count ? m->globals.count : 1);
+    b->global_names = arena_new_array<String>(a, m->globals.count ? m->globals.count : 1);
     for (s64 i = 0; i < m->globals.count; i++) {
         Ir_Global *g = &m->globals[i];
         LLVMValueRef global = nullptr;
@@ -2531,6 +2533,9 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
             global = LLVMAddGlobal(b->module, memory_type(c, g->type), string_cstr(a, g->name));
             LLVMSetLinkage(global, LLVMInternalLinkage);
         }
+        size_t length = 0;
+        const char *name = LLVMGetValueName2(global, &length);
+        b->global_names[i] = string_copy(a, String{(const u8 *)name, (s64)length});
         globals[i] = global;
     }
     // Each Rig global a debugger can show: a DIGlobalVariable of its type,
@@ -2684,20 +2689,29 @@ void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnosti
     if (d && largest && total > target_memory_limit(t) / 2) diag_error(d, largest->pos, STR_FMT, STR_ARG(*error));
 }
 
-// The bytes of the module's variables and constants that count against
-// target_memory_limit: on Windows all of them, elsewhere those with a place
-// in the file, whose zeroed variables come after everything else (see
-// target_memory_limit).
-static s64 data_size(Backend *b) {
+// The bytes of m's variables and constants that count against
+// target_memory_limit, those still in LLVM's module: on Windows all of them
+// together. Elsewhere only those with a place in the file, as the zeroed
+// variables come after everything else (see target_memory_limit), and only
+// those on one side of the code, the side with more of them: Linux' linker
+// puts the constants before the code and the variables after it, each with
+// a reach of its own. A constant that holds an address is after it too,
+// among what the system may fill in as the program starts.
+static s64 data_size(Backend *b, Ir_Module *m) {
     LLVMTargetDataRef layout = LLVMGetModuleDataLayout(b->module);
-    s64 size = 0;
-    for (LLVMValueRef g = LLVMGetFirstGlobal(b->module); g; g = LLVMGetNextGlobal(g)) {
-        LLVMValueRef first = LLVMGetInitializer(g);
-        bool zeroed = first && LLVMIsNull(first) && !LLVMIsGlobalConstant(g);
-        if (!first || (zeroed && b->target != TARGET_WINDOWS_X64)) continue;
-        size += (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(g));
+    s64 before = 0, after = 0;
+    for (s64 i = 0; i < m->globals.count; i++) {
+        String name = b->global_names[i];
+        LLVMValueRef global = LLVMGetNamedGlobalWithLength(b->module, (const char *)name.data, (size_t)name.count);
+        if (!global) continue;  // the optimiser removed it
+        bool constant = LLVMIsGlobalConstant(global);
+        if (b->target != TARGET_WINDOWS_X64 && !constant && LLVMIsNull(LLVMGetInitializer(global))) continue;
+        s64 size = (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(global));
+        if (constant && !m->globals[i].relocs.count) before += size;
+        else after += size;
     }
-    return size;
+    if (b->target == TARGET_WINDOWS_X64) return before + after;
+    return before > after ? before : after;
 }
 
 // What LLVM says while it writes the object goes here (take_diagnostic).
@@ -2818,7 +2832,7 @@ bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena 
         ok = run_passes(&b, a, error);
         taken.optimising = os_nanoseconds() - start;
     }
-    if (ok && data_size(&b) > target_memory_limit(t)) {
+    if (ok && data_size(&b, m) > target_memory_limit(t)) {
         llvm_say_too_big(m, t, a, error, d);
         ok = false;
     }
