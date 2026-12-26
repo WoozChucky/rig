@@ -329,8 +329,8 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
 // nothing is said, and the first of the two is returned: whether the name
 // is declared at all (checker.cpp's visible). The top level an editor's
 // check kept (Ast_File.kept) is looked in quietly: it has no Diagnostics to
-// say anything in. What a decider finds among the imports' names is noted
-// (Ast_File.decided_names), for check() to look up again.
+// say anything in. What a decider finds among the imports' names, unless
+// quiet, is noted (Ast_File.decided_names), for check() to look up again.
 Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet = false);
 
 // Into *out, every top-level declaration a use in file `file` sees, each
