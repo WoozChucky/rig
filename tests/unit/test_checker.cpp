@@ -15783,6 +15783,13 @@ TEST(baked_parameter_mistakes) {
         {"main :: () { typo(int, int, 1, int); }\ntypo :: ($T: Typ, $N: int, a: N, b: int) { }",
          "10:24: 'int' is a type, not a value\n10:32: 'int' is a type, not a value\n11:14: unknown type 'Typ'\n"
          "11:31: 'N' is not a type\n"},
+        // So does one refused for its default. A $N of a struct's N whose
+        // own type is a mistake says nothing more.
+        {"main :: () { typo(int); }\ntypo :: ($N: int = 3, a: N) { }",
+         "10:19: 'int' is a type, not a value\n11:18: a parameter that declares '$N' can't have a default value, "
+         "for now\n11:26: 'N' is not a type\n"},
+        {"Bad :: struct (T: Type, N: Typ) { a: T; }\ntypo :: (b: Bad($T, $N), a: N) -> N { return a; }",
+         "10:28: unknown type 'Typ'\n"},
         // So does a built-in type, whatever a parameter is named.
         {"typo :: ($int: Typ, $N: int, a: N, b: int(3)) { }",
          "10:11: 'int' is a built-in type\n10:16: unknown type 'Typ'\n10:33: 'N' is not a type\n"
@@ -17778,15 +17785,15 @@ TEST(modify_block_mistakes) {
     CHECK_STR(check_with_preload(&a, "S :: struct (T: Typ) #modify { return type_info(T).size == 8; } { a: T; }\n"
                                      "main :: () { x: S(int); y: S(1); }\n"),
               "1:17: unknown type 'Typ'\n");
-    // Nor does a local that takes its name.
+    // A local that takes its name is a mistake of its own.
     CHECK_STR(check_with_preload(&a, "f :: ($T: Typ) #modify { T := 1; return T == 1; } { x: T; }\n"
                                      "main :: () { f(int); }\n"),
-              "1:11: unknown type 'Typ'\n");
-    // One whose own type is fine is a constant's: it's no type, and a local
-    // can't take its name.
-    CHECK_STR(check_with_preload(&a, "f :: ($N: int) #modify { N := 1; return N == 1; } { }\n"
-                                     "main :: () { f(3); }\n"),
-              "1:26: 'N' is already declared at test.rig:1:7\n");
+              "1:11: unknown type 'Typ'\n1:26: 'T' is already declared at test.rig:1:7\n");
+    // One whose own type is fine is a constant's: it's no type, though the
+    // parameter is refused for its default.
+    CHECK_STR(check_with_preload(&a, "f :: ($N: int = 3) #modify { return size_of(N) == 8; } { }\n"
+                                     "main :: () { }\n"),
+              "1:15: a parameter that declares '$N' can't have a default value, for now\n1:45: 'N' is not a type\n");
     CHECK_STR(check_with_preload(&a, "f :: ($N: int) #modify { return size_of(N) == 8; } { }\n"
                                      "main :: () { f(3); }\n"),
               "1:41: 'N' is not a type\n");

@@ -1895,14 +1895,6 @@ static bool count_arguments(Checker *c, Ast_Call *call, String name, Ast_Proc *p
     return false;
 }
 
-// Whether parameter i of `generic`, a baked one that isn't a $T: Type, has no
-// type: its own is a mistake, or the parameter was refused before its type was
-// looked at, said when the signature was checked, or its type is one a lost
-// file may declare, and nothing was said (Checker.lost_a_file).
-static bool mistyped_parameter(Ast_Proc *generic, s64 i) {
-    return generic->had_errors && generic->params[i]->is_baked && !generic->params[i]->type;
-}
-
 // A call of a generic procedure (spec 7.11), call->proc the generic: its
 // arguments checked, each as check_call checks one, a spread refused where
 // check_call refuses one (refuse_spread), so it gives T nothing, then
@@ -1940,7 +1932,7 @@ static bool check_generic_call(Checker *c, Ast_Call *call) {
         Ast *arg = call->args[i];
         if (arg->kind == AST_SPREAD) {
             check_spread_argument(c, (Ast_Spread *)arg);
-        } else if (i < n && (takes_a_type(generic->params[i]) || mistyped_parameter(generic, i)) &&
+        } else if (i < n && (takes_a_type(generic->params[i]) || generic->params[i]->is_mistyped) &&
                    expr_names_type(c, arg)) {
             check_type_value(c, arg);
         } else {

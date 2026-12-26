@@ -254,6 +254,9 @@ struct Ast_Param : Ast {
                     // A $N's Ast.type is its constant's type, the one thing the generic's own check
                     // writes into it (check_generic_signature), which no instance copies (ast_clone)
     Position dollar;  // where that '$' is written
+    bool is_mistyped;  // a baked one, or a generic struct's, whose own type is a mistake, $T: Typo, or one a
+                       // lost file may declare (Checker.lost_a_file), as its generic's own check found: it
+                       // may have been meant as a type's or a constant's, so its uses say nothing more
 };
 
 struct Ast_Proc;
@@ -563,9 +566,8 @@ struct Ast_Var : Ast {
                             // (parser.cpp's recover_statement), the it each case of a switch with
                             // no type to go by declares (checker.cpp's check_switch), or the p of
                             // `P *p = null;`, C's way (check_statement there): a declaration of
-                            // the name in its block, before or after it, wins silently (declare);
-                            // or a #modify block's variable of a parameter whose own type was
-                            // refused (check_generic.cpp's check_modify)
+                            // the name in its block, before or after it, wins silently (declare)
+    bool is_mistyped;       // a #modify block's, of a mistyped parameter (Ast_Param.is_mistyped)
     Ast_Resolve resolve;    // a global's: how far the checker has got with it
     s32 levels;             // the deepest levels of its type and value (MAX_DEPTH): a global
                             // or a constant they need starts a level below

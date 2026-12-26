@@ -264,9 +264,8 @@ struct Generic_Binding {
                         // it at, Ring($T, $N)'s N (null when the struct's own check refused it)
     Ast *value;         // a constant one's value, null until bound: its argument, converted, or the
                         // constant an instance's argument binds it to (match_type)
-    bool mistyped;      // in its generic's own check: neither, as its type is a mistake, $T: Typo's or
-                        // T: Typo's, said there, or one a lost file may declare (Checker.lost_a_file); it
-                        // may have been meant as either, so its uses say nothing
+    Ast_Param *param;   // the parameter its name or its type is from: its own, $T: Type or T: Type; that
+                        // of the struct, Ring($T, $N)'s N; null for a $T in any other type
 };
 
 // One run of a #modify block (spec 7.12), for one set of bindings given:
@@ -1336,9 +1335,10 @@ void report_generic_struct(Checker *c, Ast_Struct *generic, Position at, String 
 // generic's own code, at the top level and with no chain, whether an
 // instance is ever asked for or not: its variables made, one per binding
 // in `declared`, in order, at what declares it, of type Type for a type
-// parameter and of the constant's type for a constant one; its body checked
-// (checker.cpp's check_reached_body), the variables declared in its scope;
-// then what it reaches walked (check_run.cpp's reach_modify). Only the
+// parameter and of the constant's type for a constant one (none when the
+// generic's own check refused it); its body checked (checker.cpp's
+// check_reached_body), the variables declared in its scope; then what it
+// reaches walked (check_run.cpp's reach_modify). Only the
 // declared names, places, kinds and constant types are read, so a list
 // already bound serves. True when none of it said a mistake; false after
 // one (Ast_Modify.had_errors), for the caller to make the generic's, and

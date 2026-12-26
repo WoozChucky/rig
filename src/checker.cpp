@@ -515,10 +515,12 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
                    "'" STR_FMT "' is a variable of type 'Type', not a type; type_info(" STR_FMT
                    ") describes it, as in type_info(" STR_FMT ").size",
                    STR_ARG(written->name), STR_ARG(written->name), STR_ARG(written->name));
-    } else if (decl->kind == AST_VAR && ((Ast_Var *)decl)->is_guess && !decl->type) {
+    } else if (decl->kind == AST_VAR && (((Ast_Var *)decl)->is_guess || ((Ast_Var *)decl)->is_mistyped) &&
+               !decl->type) {
         // A name only guessed, of no type, which may have been a type's
         // (`struct P { int a; };` in a body): its statement's error was
-        // said, or, for a #modify block's variable, its parameter's.
+        // said. Or a #modify block's variable of a mistyped parameter: the
+        // parameter's was.
     } else if (decl->kind != AST_PROC || !((Ast_Proc *)decl)->is_broken) {
         // A module's as written, "'J.count' is not a type".
         diag_error(c->diag, written->pos, "'" STR_FMT "' is not a type",
@@ -1233,8 +1235,7 @@ static bool is_broken_value(Ast *value) {
 // whose value is the error (Ast_Error), or a name among those the error
 // lists (Ast_Error.declares); or the `it` each case of a switch with no
 // type to go by declares (check_switch), or the p of `P *p = null;`, C's way
-// (check_statement); or a #modify block's variable of a parameter whose own
-// type was refused (check_generic.cpp's check_modify).
+// (check_statement).
 static bool is_guess(Ast *decl) {
     if (decl->kind == AST_VAR) return ((Ast_Var *)decl)->is_guess;
     return decl->kind == AST_CONST && is_broken_value(((Ast_Const *)decl)->value);
@@ -1254,13 +1255,11 @@ static bool visible(Checker *c, String name, Position at) {
 // Declares `name` in the innermost block, from here to its end. The same
 // block may not declare a name twice; an inner block may declare one an
 // outer block (or the program) already did, hiding it. A name only guessed
-// (is_guess), a broken statement's, a pointer's declared as in C, a
-// switch's `it` or a #modify block's variable of a refused parameter, is
-// never said to be declared twice: one the block declared already is left to
-// that declaration, and one declared after it takes its place, so the
-// statement, or the parameter, says one message, its own error. Nothing is
-// wrong once a statement's is fixed; once a parameter's is, a local that
-// takes its name is said.
+// (is_guess), a broken statement's, a pointer's declared as in C or a
+// switch's `it`, is never said to be declared twice: one the block declared
+// already is left to that declaration, and one declared after it takes its
+// place, so the statement says one message, its own error, and nothing is
+// wrong once it's fixed.
 // In editor mode a declaration the block takes is kept, with its scope's
 // owner (Ast_File.kept_declarations, push_scope), and a guess one takes the
 // place of is no longer kept: the block no longer holds it.
