@@ -892,11 +892,11 @@
 //   "'LEVEL' is declared in a top-level #if, so it can't decide another
 //   top-level #if", at the use: it can't be known before the #ifs that
 //   declare it are decided. Only a declaration the use's file would see
-//   counts (spec 2.14): another scope's #scope_module name, or another
-//   file's #scope_file one, is no name of the file's, and is unknown. A
-//   name in a file not read yet is unknown, as one declared nowhere is
-//   (unless a load or a condition has failed, or a block comment is never
-//   closed). A condition in a file a branch read uses the base's names too,
+//   (spec 2.14), or reach through a named import, as C.LEVEL, counts:
+//   another scope's #scope_module name, or another file's #scope_file one,
+//   is no name of the file's, and is unknown. A name in a file not read yet
+//   is unknown, as one declared nowhere is (unless a load or a condition has
+//   failed, or a block comment is never closed). A condition in a file a branch read uses the base's names too,
 //   as the #imports show them that such files of its scope have outside every
 //   #if, a named import's name with them (issue #442, checker.cpp's
 //   name_since_the_base); any other condition sees nothing of those files'
