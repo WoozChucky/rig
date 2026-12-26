@@ -25,7 +25,7 @@
 
 1. **The limit is an image of 0x77000000 bytes, 1,996,488,704.** In a program whose code and other data take 84 KB, `g: [1996402520]u8` gives a `SizeOfImage` of exactly that and runs. (They hold the compiler's own path, so another checkout's differ by a few pages: `main :: () { g[0] = 1; }` built by C:\dev\rig's takes 1996414808.) One byte more gives 0x77001000, and Windows says `%1 is not a valid Win32 application`. The PE format limits an image to 2 GiB; the published kernel source has the exact number, `MM_SIZE_OF_LARGEST_IMAGE`. The linker checks neither.
 2. Everything in the image counts: 1,000 globals of 3 MB, initialised or zeroed data, constants, a C object's variables. All build with exit 0 on main.
-3. From 4,294,967,295 bytes on, the section's 32-bit size wraps. The program then *starts*, and crashes with 0xc0000005 when it uses the variable.
+3. From 4,294,967,295 bytes on, the section's 32-bit size wraps in the object LLVM writes. (When several objects' variables add up to as much, `lld-link` refuses them: `section larger than 4 GiB: .data`.) The program then *starts*, and crashes with 0xc0000005 when it uses the variable.
 4. With `--optimize` an unneeded global is gone, so a program with a 3 GB one runs. It must still be accepted.
 
 **Linux, the whole program**
@@ -102,6 +102,9 @@
 - In an optimised program a frame's error may be at a variable the optimiser removed: LLVM says the frame's size, not what is left in it. For the program's own size only the globals LLVM still has count, and are where the error may be.
 - `expected.macos.err` and the number for macOS come from documentation. No Mac ran them.
 - On macOS, a C object's variables that come after 4 GiB of the program's zeroed ones, and a last variable that starts less than the code's own size under 4 GiB, are past reach with no message: the linker checks neither.
+- On Windows, when the variables of a program within the limit pass 4 GiB with its C objects', the build fails with `lld-link`'s words, `section larger than 4 GiB: .data`, not this error's.
+- On Windows, when no section passes 4 GiB but the image does, as with a C object that has 2.2 GB of zeroed variables in `.data` and as much in a section of its own, `SizeOfImage` wraps (4,400,078,848 is written as 105,111,552), `lld-link` says nothing, and the build exits with 0.
+- With `rig test --optimize`, a test whose frame is too large may be inlined into the main that `rig test` makes, when it's the only one. The error is then said for that `main` too, at 1:1, before the test's own.
 - On Linux and macOS, when a program's variables are more than half of the limit and a path in the linker's output holds `out of range: `, any error of the linker's is taken for this one. The build fails all the same.
 - A Windows image refused once it's linked leaves its object file and the PDB the linker wrote, a few hundred KB, as a later build overwrites them.
 

@@ -295,8 +295,9 @@ TEST(llvm_sums_the_data_on_each_side_of_the_code) {
     // On Linux a program's constants and its variables with a first value
     // don't count together (spec 9.4): the linker puts the code between
     // them, and it reaches as far to either side. A constant that holds an
-    // address lies with the variables there. On macOS all of these are within
-    // its 4 GiB. Only summed: the object would be written, gigabytes of it.
+    // address lies with the variables there, and a zeroed variable counts
+    // with neither. On macOS all of these are within its 4 GiB. Only summed:
+    // the object would be written, gigabytes of it.
     static const struct {
         const char *source;
         bool windows, linux_x64, macos;  // whether it's more than the limit
@@ -310,6 +311,9 @@ TEST(llvm_sums_the_data_on_each_side_of_the_code) {
         {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; L :: T.{n = 2};\n"
          "main :: () { i := 1; b := K.b[i] + L.b[i]; }",
          true, true, false},
+        {"T :: struct { n: int; b: [1200000000]u8; } K :: T.{n = 1}; big: [1200000000]u8; after: int;\n"
+         "main :: () { i := 1; big[i] = K.b[i]; after = 1; }",
+         true, false, false},
     };
     Arena a = arena_make();
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {

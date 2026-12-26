@@ -6457,8 +6457,8 @@ static String run_output_order_test(Arena *a, String rig, bool exits) {
 
 // rig build where .build/ is a file, so rig can't create the directory, or
 // where the object file's name is a directory, so it can't write it: rig
-// must say which path, exit with 1, and print nothing on stdout, no report
-// of the phases it did finish.
+// must say which path, once, exit with 1, and print nothing on stdout, no
+// report of the phases it did finish.
 static String unwritable_test(Arena *a, String rig, bool object_blocked) {
     String dir = object_blocked ? str(".build/tests/object-is-a-directory") : str(".build/tests/build-is-a-file");
     os_make_directory(dir);
@@ -6486,6 +6486,9 @@ static String unwritable_test(Arena *a, String rig, bool object_blocked) {
     }
     if (!starts_with(built.err, expected)) {
         return string_printf(a, "stderr: expected \"%s...\", got \"" STR_FMT "\"", expected, STR_ARG(built.err));
+    }
+    if (find_from(built.err, (s64)strlen(expected), str("cannot write")) >= 0) {
+        return string_printf(a, "stderr says \"cannot write\" twice: \"" STR_FMT "\"", STR_ARG(built.err));
     }
     if (built.out.count) return first_difference(a, "rig build's stdout", {}, built.out);
     return {};
