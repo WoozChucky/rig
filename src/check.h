@@ -123,7 +123,8 @@ struct Checker {
                                         // declares nothing a condition may use, but its imports do
                                         // (joined_scopes)
     Array<Table<Ast *>> file_names;     // by file (Position.file): its #scope_file names; a file past
-                                        // its end has none
+                                        // its end has none here, but one a decider's branch read may
+                                        // have some, and file-only imports, in joined_files
     Array<Array<s32>> file_imports;     // by file: the scopes its file-only #imports (after #scope_file)
                                         // import, each once, never its own; a file past its end has none
     s64 top_level_names;                // how many names those tables hold together: how long a chain of
