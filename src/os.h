@@ -398,9 +398,9 @@ const u64 RIG_STACK_SIZE = 8 * 1024 * 1024;
 
 // Runs fn(data) on a new thread with a stack of stack_size bytes, and waits
 // for it to end. False, with nothing run, when the thread can't be made.
-// Linux: the waiting thread blocks the crash hook's signals
-// (os_flush_streams_on_crash) from before the new one starts, so one sent
-// to the process goes to fn's, which runs with the caller's signal mask.
+// Linux and macOS: the waiting thread blocks every signal from before the
+// new one starts, so one sent to the process goes to fn's, which runs with
+// the caller's signal mask.
 // When C was left during fn or before (os_leave_c_call), the new thread
 // flushes C's streams, both C runtimes' on Windows, once fn has returned:
 // the caller may not be able to.
@@ -418,9 +418,17 @@ bool os_on_main_thread();
 
 // Compile-time execution (issue #114).
 
-// Notes the signals the calling thread blocks, for os_leave_c_call. Called
-// as a run starts. Windows has no signals to block: nothing.
+// Notes the signals the calling thread blocks, for os_put_back_signals and
+// os_leave_c_call. Called as a run starts. Windows has no signals to block:
+// nothing.
 void os_note_signals();
+
+// Has the calling thread block the signals os_note_signals noted, and no
+// others. Called as a run ends: a signal that the run's C blocked and never
+// unblocked, Ctrl+C's say, would otherwise not stop the compiler for the
+// rest of its work, nor the programs it starts, which inherit what this
+// thread blocks (os_run_attached). Windows: nothing.
+void os_put_back_signals();
 
 // Goes back to `at`, set with _setjmp by a function still running on this
 // thread, over the frames of the C it called, as C's own longjmp out of a
@@ -471,7 +479,7 @@ void os_end_if_c_was_left(int status);
 // raise or kill ends the process as surely as a fault or abort does; a
 // signal sent with kill goes to the whole process, and runs the handler in
 // the thread doing the work because os_run_on_stack's waiting thread
-// blocks these signals. Process-wide and idempotent: the first call
+// blocks every signal. Process-wide and idempotent: the first call
 // installs it, from any thread, and later ones do nothing.
 //
 // Once C was left (os_leave_c_call), a stream's lock may never be free, so

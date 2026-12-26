@@ -1395,18 +1395,24 @@ static const int os_crash_signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}
 
 bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
     Thread_Start start = {fn, data};
-    // A crash signal sent to the whole process, with kill, goes to a thread
-    // that doesn't block it, the main thread first, which would run the
-    // crash hook's handler (os_flush_streams_on_crash) while the new thread
-    // went on running. Blocked here while it runs, it goes to the new
-    // thread, the one doing the work, which dies of it as of a raise. They
-    // are blocked before the thread is made, since it may send one before
-    // this thread runs again. A thread starts with its creator's mask, so
-    // the new one first puts back the caller's (thread_start).
-    sigset_t crashes;
-    sigemptyset(&crashes);
-    for (int crash : os_crash_signals) sigaddset(&crashes, crash);
-    pthread_sigmask(SIG_BLOCK, &crashes, &start.mask);
+    // A signal sent to the whole process, with kill, by an alarm or by the
+    // terminal, goes to a thread that doesn't block it, the main thread
+    // first on Linux. There its handler would run while the new thread went
+    // on: past the kill it called, or waiting in a pause, a sleep or a read
+    // that only a signal on its own thread cuts short, as it does in a
+    // built program (issue #418). Nor would a signal the new thread blocks,
+    // to take it with sigwait, wait for that: this thread would take it,
+    // and the process could die of it. So every signal is blocked here while
+    // the new thread runs, and goes to that one, the one doing the work. The
+    // default action of a signal such as Ctrl+C's ends every thread,
+    // whichever one the signal goes to. They are blocked before the thread is
+    // made, since it may send one before this thread runs again. A thread
+    // starts with its creator's mask, so the new one first puts back the
+    // caller's (thread_start). (sigfillset leaves out the two signals glibc
+    // keeps for itself, which setuid sends every thread and waits for.)
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &start.mask);
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
     int error = pthread_attr_setstacksize(&attributes, (size_t)stack_size);
@@ -1452,6 +1458,10 @@ void os_note_signals() {
     pthread_sigmask(SIG_BLOCK, nullptr, &os_noted_signals);
 }
 
+void os_put_back_signals() {
+    pthread_sigmask(SIG_SETMASK, &os_noted_signals, nullptr);
+}
+
 // _longjmp, unlike longjmp on macOS, leaves the signals blocked as they
 // are, so they're put back first.
 //
@@ -1463,7 +1473,7 @@ void os_note_signals() {
 void os_leave_c_call(jmp_buf at) {
     os_c_left_by = pthread_self();
     __atomic_store_n(&os_c_was_left, true, __ATOMIC_SEQ_CST);
-    pthread_sigmask(SIG_SETMASK, &os_noted_signals, nullptr);
+    os_put_back_signals();
     _longjmp(at, 1);
 }
 
@@ -1508,8 +1518,8 @@ void os_end_with(const char *message) {
 // raised on; but run on another thread, this would leave the thread doing
 // the work going on while it flushes, racing the flush and printing past
 // the kill. So a signal sent with kill, to the whole process, comes here on
-// that thread too, as os_run_on_stack's waiting thread blocks these
-// signals. (On macOS, os_wait_for_parent_end's thread, in a process that
+// that thread too, as os_run_on_stack's waiting thread blocks every
+// signal. (On macOS, os_wait_for_parent_end's thread, in a process that
 // has one, doesn't, and may take it.) A fault inside the flush ends the
 // process with the default action. The default action is put back here too:
 // POSIX leaves it to the system whether SA_RESETHAND does so for SIGILL,

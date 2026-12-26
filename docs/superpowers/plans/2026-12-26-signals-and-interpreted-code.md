@@ -76,14 +76,14 @@
 
 **Files:** src/os_linux.cpp (`os_run_on_stack`, `os_put_back_signals`, `os_leave_c_call`, comments), src/os.h, src/os_windows.cpp, src/interp.cpp (`interp_run`), src/interp.h (comment); tests/run/signals.rig and .out (new), tests/unit/test_interp.cpp, tests/unit/test_os.cpp, tests/runner.cpp.
 
-- [ ] **Step 1: the tests.**
+- [x] **Step 1: the tests.**
   - `tests/run/signals.rig`: two procedures, each run by a `#run` and by `main`. Both block SIGUSR1 and send it with `kill(getpid(), ...)`, so nothing depends on time. `wait_cut_short` then calls `sigsuspend` with nothing blocked, which returns -1 once the handler (`abs`) has run. `signal_taken` has the default action, and takes the signal with `sigwait`. SIGUSR1 is 10 and `SIG_BLOCK` 0 on Linux, 30 and 1 on macOS; on Windows both procedures return true. Output: `at compile time: true true`, `at run time: true true`.
   - `interp_a_run_puts_back_the_signals_it_blocked` (test_interp.cpp, not on Windows): a run that blocks SIGINT and ends, then one that blocks it and fails with a division by zero. After each, this thread doesn't block SIGINT, and still blocks SIGWINCH, blocked before.
   - `os_run_on_stack_gives_the_callers_signal_mask`: SIGINT and SIGTERM aren't blocked either.
   - `interrupted_read_test` (runner.cpp): the program ends with `HANDLER :: on_alarm;` built and `HANDLER :: abs;` interpreted. Interpreted it prints `[done\n] 0 0`, status 0.
-- [ ] **Step 2: run them on main's code.** `bin/run-tests --only signals`: 5 of 6 fail, the build, `rig check` and the interpreter killed by SIGUSR1; the untrusted `rig lsp-check`, which runs nothing, passes. The unit test of the mask fails.
-- [ ] **Step 3: the code.** In `os_run_on_stack`, `sigfillset` in place of the crash signals' loop. `os_put_back_signals` sets the mask `os_note_signals` noted; `interp_run` calls it after `interp_run_steps`, and `os_leave_c_call` in place of its own `pthread_sigmask`. On Windows it is empty.
-- [ ] **Step 4:** `bin/unit-tests signal`: 3 passed. `bin/run-tests --only signal`: 7 passed. **Commit.**
+- [x] **Step 2: run them on main's code.** `bin/run-tests --only signals`: 5 of 6 fail, the build, `rig check` and the interpreter killed by SIGUSR1; the untrusted `rig lsp-check`, which runs nothing, passes. The unit test of the mask fails.
+- [x] **Step 3: the code.** In `os_run_on_stack`, `sigfillset` in place of the crash signals' loop. `os_put_back_signals` sets the mask `os_note_signals` noted; `interp_run` calls it after `interp_run_steps`, and `os_leave_c_call` in place of its own `pthread_sigmask`. On Windows it is empty.
+- [x] **Step 4:** `bin/unit-tests signal`: 3 passed. `bin/run-tests --only signal`: 7 passed. **Commit.**
 
 ### Task 2: rig lsp-check still ends with its server
 

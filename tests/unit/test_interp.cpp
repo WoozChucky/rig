@@ -5636,6 +5636,54 @@ TEST(interp_a_signals_handler_that_is_a_rig_procedure) {
 }
 #endif
 
+#ifndef _WIN32
+TEST(interp_a_run_puts_back_the_signals_it_blocked) {
+    // The waiting thread blocks every signal (os_run_on_stack), so one the
+    // run's thread went on blocking would stay blocked for the whole
+    // process: Ctrl+C wouldn't stop rig for the rest of its work. Here a run
+    // blocks SIGINT and ends, then one does and fails. Within a run it's
+    // blocked, as the second call of pthread_sigmask, in the same run, sees.
+    // One this thread blocked before the runs still is.
+    sigset_t window, mask_before;
+    sigemptyset(&window);
+    sigaddset(&window, SIGWINCH);
+    pthread_sigmask(SIG_BLOCK, &window, &mask_before);
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a, string_cstr(&a, string_printf(&a,
+                                "Signal_Set :: struct { bits: [16]u64; }\n"
+                                "sigemptyset :: (set: *Signal_Set) -> s32 #foreign libc;\n"
+                                "sigaddset :: (set: *Signal_Set, signal: s32) -> s32 #foreign libc;\n"
+                                "sigismember :: (set: *Signal_Set, signal: s32) -> s32 #foreign libc;\n"
+                                "pthread_sigmask :: (how: s32, set: *Signal_Set, old: *Signal_Set) -> s32 "
+                                "#foreign libc;\n"
+                                "blocks :: () -> bool {\n"
+                                "    set : Signal_Set;\n"
+                                "    now : Signal_Set;\n"
+                                "    sigemptyset(*set);\n"
+                                "    sigaddset(*set, %d);\n"
+                                "    pthread_sigmask(%d, *set, null);\n"
+                                "    pthread_sigmask(%d, null, *now);\n"
+                                "    return sigismember(*now, %d) == 1;\n"
+                                "}\n"
+                                "zero := 0;\n"
+                                "fails :: () { blocks(); x := 1 / zero; }\n"
+                                "main :: () { }\n",
+                                SIGINT, SIG_BLOCK, SIG_BLOCK, SIGINT)));
+    Interp *in = interp_new(m);
+    for (int i = 0; i < 2; i++) {
+        if (i == 0) CHECK_EQ(interp_test_value_in(&a, in, m, "blocks"), 1);
+        else interp_test_fails_at(in, m, "fails", &a, "division by zero", 16, 32);
+        sigset_t blocked;
+        pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
+        CHECK(!sigismember(&blocked, SIGINT));
+        CHECK(sigismember(&blocked, SIGWINCH));
+    }
+    interp_free(in);
+    arena_free(&a);
+    pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
+}
+#endif
+
 TEST(interpret_mode_leaves_c_output_buffered) {
     // A call of the compiler's own copy of a C function, printf here,
     // flushes nothing, not even with a library loaded (--c-library), which
