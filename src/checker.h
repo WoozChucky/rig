@@ -900,10 +900,11 @@
 //   branch read uses the base's names too, as the #imports show them that
 //   such files of its scope have outside every #if, a named import's name
 //   with them (issue #442, checker.cpp's name_since_the_base); any other
-//   condition sees nothing of those files' #imports. A #run reached from a condition, one whose operand is a
-//   constant too, is "a top-level #if's condition can't run code while
-//   compiling, for now", at the #run, which then has no value
-//   (has_failed_run). A condition in a body has neither limit.
+//   condition sees nothing of those files' #imports. A #run reached from a
+//   condition, one whose operand is a constant too, is "a top-level #if's
+//   condition can't run code while compiling, for now", at the #run, which
+//   then has no value (has_failed_run). A condition in a body has neither
+//   limit.
 // - What the decider works out on the way (a constant's value, a struct's
 //   layout and Type, a signature) stays on the nodes, its messages said: the
 //   check after it finds them done. A condition with an error takes neither
