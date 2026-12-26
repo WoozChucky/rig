@@ -1830,6 +1830,9 @@ TEST(a_linked_program_that_outgrew_its_system) {
     driver_test_write(&a, dir, "short.exe", str("MZ"));
     CHECK_EQ(windows_image_size(string_printf(&a, STR_FMT "/short.exe", STR_ARG(dir))), 0);
     CHECK_EQ(windows_image_size(string_printf(&a, STR_FMT "/none.exe", STR_ARG(dir))), 0);
+    memcpy(image + 0x80, "NE", 2);  // a 16-bit Windows program's
+    driver_test_write(&a, dir, "old.exe", String{image, sizeof image});
+    CHECK_EQ(windows_image_size(string_printf(&a, STR_FMT "/old.exe", STR_ARG(dir))), 0);
 
     String unreached = str("ld.lld: error: a.o:(function main): relocation R_X86_64_PC32 out of range: 2147526838");
     Ir_Global g = {};

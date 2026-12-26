@@ -987,7 +987,9 @@ static s64 windows_image_size(String path) {
         // the size.
         u32 at = 0, image = 0;
         if (part.count >= 0x40 && memcmp(part.data, "MZ", 2) == 0) memcpy(&at, part.data + 0x3c, 4);
-        if (at && (s64)at + 84 <= part.count) memcpy(&image, part.data + at + 80, 4);
+        if (at && (s64)at + 84 <= part.count && memcmp(part.data + at, "PE\0\0", 4) == 0) {
+            memcpy(&image, part.data + at + 80, 4);
+        }
         *(s64 *)context = image;
         return false;
     }, &size);
