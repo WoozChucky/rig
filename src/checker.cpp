@@ -494,8 +494,9 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
         // branch below says so, and records the note, which check()
         // withdraws at its end when the constant has no type and its own
         // declaration said a mistake (withdraw_repeated_not_a_type). So
-        // says a $T: Typo's in its generic's shadow, a constant with no
-        // value (check_generic.cpp's check_shadow), whose messages are all
+        // says a parameter's with no type, $T: Typo's or a refused one's,
+        // in its generic's shadow, a constant with no value
+        // (check_generic.cpp's check_shadow), whose messages are all
         // withdrawn.
     } else if (decl->kind == AST_VAR && decl->type == &type_type && !c->modify) {
         // The same variable outside the block's own code: in a #run's

@@ -563,7 +563,9 @@ struct Ast_Var : Ast {
                             // (parser.cpp's recover_statement), the it each case of a switch with
                             // no type to go by declares (checker.cpp's check_switch), or the p of
                             // `P *p = null;`, C's way (check_statement there): a declaration of
-                            // the name in its block, before or after it, wins silently (declare)
+                            // the name in its block, before or after it, wins silently (declare);
+                            // or a #modify block's variable of a parameter whose own type was
+                            // refused (check_generic.cpp's check_modify)
     Ast_Resolve resolve;    // a global's: how far the checker has got with it
     s32 levels;             // the deepest levels of its type and value (MAX_DEPTH): a global
                             // or a constant they need starts a level below

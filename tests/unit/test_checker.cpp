@@ -15778,6 +15778,18 @@ TEST(baked_parameter_mistakes) {
         {"typo :: ($T: Typ, a: Nope, b: T) { nope; }",
          "10:14: unknown type 'Typ'\n10:22: unknown type 'Nope'\n10:36: unknown identifier 'nope'\n"},
         {"typo :: (a: T, $T: Typ) { }", "10:13: 'T' is not a type\n10:20: unknown type 'Typ'\n"},
+        // One beside it whose type is fine keeps its own mistakes, as does
+        // a plain parameter.
+        {"main :: () { typo(int, int, 1, int); }\ntypo :: ($T: Typ, $N: int, a: N, b: int) { }",
+         "10:24: 'int' is a type, not a value\n10:32: 'int' is a type, not a value\n11:14: unknown type 'Typ'\n"
+         "11:31: 'N' is not a type\n"},
+        // So does a built-in type, whatever a parameter is named.
+        {"typo :: ($int: Typ, $N: int, a: N, b: int(3)) { }",
+         "10:11: 'int' is a built-in type\n10:16: unknown type 'Typ'\n10:33: 'N' is not a type\n"
+         "10:39: 'int' isn't generic, so it takes no arguments\n"},
+        // A call checked before the signature takes no parameter for one.
+        {"main :: () { }\nx := typo(int);\ntypo :: ($N: int) -> int { return N; }",
+         "11:11: 'int' is a type, not a value\n"},
         // A second $N is the one mistake, said once.
         {"count :: ($N: int, a: $N) { }",
          "10:23: 'N' is declared twice; '$' goes on its first use only, as in (a: $T, b: T)\n"},
@@ -15797,9 +15809,11 @@ TEST(baked_parameter_mistakes) {
         CHECK_STR(check_source(&a, string_cstr(&a, text)), k.message);
     }
     // After a #load failed (lost_a_file), a $N's type declared nowhere may
-    // be the lost file's: nothing is said, and no call makes an instance.
-    Token_List *list = src("f :: ($N: Foo) -> int { return 1; }\n"
-                           "main :: () { x := f(3); }\n");
+    // be the lost file's: nothing is said, not of N used as a type or given
+    // one either, nor in a generic struct, and no call makes an instance.
+    Token_List *list = src("f :: ($N: Foo, a: N) -> int { return 1; }\n"
+                           "S :: struct (T: Foo) { a: T; }\n"
+                           "main :: () { x := f(3, 1); y := f(int, 1); z: S(int); }\n");
     Ast_File *file = parse(list->tokens, &a, &list->diag);
     file->lost_a_file = true;
     check(file, &a, &list->diag);
@@ -16770,6 +16784,10 @@ TEST(generic_struct_declaration_mistakes) {
         {"S :: struct (T: *int) { a: T; b: Nope; }\n", "x: S(int); y: S(1);",
          "1:17: a struct's parameter is a type, 'T: Type', or a constant of a number, bool, enum or string type, "
          "not '*int'\n1:34: unknown type 'Nope'\n"},
+        // A built-in type's name always means the type.
+        {"S :: struct (void: Typ) { a: void; }\n", "x: S(int); y: S(1);",
+         "1:14: 'void' is a built-in type\n1:20: unknown type 'Typ'\n"
+         "1:30: 'void' is only a pointer's target, as in *void\n"},
         {"S :: struct (T: Type) { a: void; }\n", "x: S(int); y: S(u8);",
          "1:28: 'void' is only a pointer's target, as in *void\n"},
         // An instance in a field's type is checked as one in a generic
@@ -17749,6 +17767,14 @@ TEST(modify_block_mistakes) {
                                      "f :: (v: $T) #modify { return fine(T != string); } { }\n"
                                      "main :: () { f(1); }\n"),
               "");
+    // A parameter whose own type is a mistake may have been meant as a
+    // type's: a block that uses it as one says nothing more.
+    CHECK_STR(check_with_preload(&a, "f :: ($T: Typ) #modify { return type_info(T).size == size_of(T); } { }\n"
+                                     "main :: () { f(int); f(1); }\n"),
+              "1:11: unknown type 'Typ'\n");
+    CHECK_STR(check_with_preload(&a, "S :: struct (T: Typ) #modify { return type_info(T).size == 8; } { a: T; }\n"
+                                     "main :: () { x: S(int); y: S(1); }\n"),
+              "1:17: unknown type 'Typ'\n");
     {
         // A return of one value gets its message here, an empty string
         // whose bytes are somewhere, so lowering copies none from nowhere.

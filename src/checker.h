@@ -1489,7 +1489,9 @@
 //   a parameter with one ("a '$' parameter can't come after one with a
 //   default value, since each parameter after that needs one", at the '$')
 //   and using. A constant parameter's name in a type is "'N' is not a
-//   type".
+//   type", but one whose own type is a mistake, $T: Typo, said there, may
+//   have been meant as a type's: it says nothing more, nor does a type a
+//   call gives it.
 // - A call checks a $T: Type's argument as a type value (check_type_value)
 //   when it names a type, as a value otherwise: "argument 2 of 'get' must
 //   be a type, for '$T: Type'". A $N's converts to N's type as any

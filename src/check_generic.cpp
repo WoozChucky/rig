@@ -369,8 +369,10 @@ static bool is_constant_parameter(Array<Generic_Binding> declared, String name) 
 }
 
 // Whether `name` is one of the parameters among `declared` whose own type is
-// a mistake (Generic_Binding.mistyped).
+// a mistake (Generic_Binding.mistyped); a built-in type's name never is, as
+// for is_constant_parameter.
 static bool is_mistyped(Array<Generic_Binding> declared, String name) {
+    if (type_from_name(name)) return false;
     for (s64 i = 0; i < declared.count; i++) {
         if (declared[i].mistyped && string_eq(declared[i].name, name)) return true;
     }
@@ -484,20 +486,21 @@ static bool constant_arguments(Checker *c, Ast_Struct *generic, Ast_Type *writte
 // isn't generic, so it takes no arguments", or what resolve_type_name says
 // of a name that is no type ("unknown type 'Nope'", "'main' is not a
 // type"), a type parameter's, which is bound to a type, being "'T' isn't
-// generic, ...", and a constant parameter's "'N' is not a type". Then its
-// count: "'Map' takes 2 arguments, but 1 was given". Then each argument
-// where the struct takes a constant that is a written type: a name, a
-// value's or a $N, or a call, twice(2), is each instance's to check, but
-// any other written type is no value, whatever the generic's parameters
-// are: "'*$N' is a type, not a value", as each instance would say it
-// (bind_struct_argument); and a '$' in a call there, twice($M), could
-// never be bound, as no instance is read inside a value: "a '$' where
-// 'Ring' takes a constant is all of its argument, as in Ring($T, $N)", at
-// the '$'. A generic struct whose own check said a mistake says nothing
-// more (check_generic_struct), but the generic can't be instantiated with
-// it: that counts as a mistake of the generic's (Generic_Type_Check.said),
-// so it makes no instance and its calls say nothing more either, whichever
-// was checked first.
+// generic, ...", and a constant parameter's "'N' is not a type", but
+// nothing for one whose own type is a mistake (Generic_Binding.mistyped).
+// Then its count: "'Map' takes 2 arguments, but 1 was given". Then each
+// argument where the struct takes a constant that is a written type: a
+// name, a value's or a $N, or a call, twice(2), is each instance's to
+// check, but any other written type is no value, whatever the generic's
+// parameters are: "'*$N' is a type, not a value", as each instance would
+// say it (bind_struct_argument); and a '$' in a call there, twice($M),
+// could never be bound, as no instance is read inside a value: "a '$'
+// where 'Ring' takes a constant is all of its argument, as in Ring($T,
+// $N)", at the '$'. A generic struct whose own check said a mistake says
+// nothing more (check_generic_struct), but the generic can't be
+// instantiated with it: that counts as a mistake of the generic's
+// (Generic_Type_Check.said), so it makes no instance and its calls say
+// nothing more either, whichever was checked first.
 // True when its arguments are to be checked after it (at_generic_type_name):
 // only when it names a generic struct whose own check said no mistake and
 // gives it one argument per parameter, none of them refused here, as a use
@@ -810,9 +813,10 @@ static bool used_before_its_dollar(Checker *c, Ast_Proc *generic, s64 index, Arr
 // - a constant one's type is a number's, a bool's, an enum's or string:
 //   anything else, a type parameter or a constant one too, is "a '$'
 //   parameter is a type, '$T: Type', or a constant of a number, bool, enum
-//   or string type, not '[]int'", at its type, as written. It's resolved as
-//   any written type, its mistakes said, and kept on the parameter (Ast.type)
-//   for each call to convert its argument to;
+//   or string type, not '[]int'", at its type, as written; but nothing for
+//   a parameter whose own type is a mistake, $U: T after $T: Typo. It's
+//   resolved as any written type, its mistakes said, and kept on the
+//   parameter (Ast.type) for each call to convert its argument to;
 // - using is refused, as for any parameter of a type it can't reach into
 //   (checker.cpp's using_takes): "'using' needs a struct or a pointer to one,
 //   not 'int'" ('Type' for a $T: Type).
@@ -1978,12 +1982,14 @@ bool check_modify(Checker *c, Ast_Modify *modify, String name, Position at, Arra
     // Its variables, one per parameter, which the block's body declares in
     // its own scope (checker.cpp's check_body): a type parameter's of type
     // Type, a constant one's of the constant's type (null when the
-    // generic's own check refused it, its mistake said).
+    // generic's own check refused it, its mistake said; it may have been
+    // meant as a type's, so it's a guess, whose use as one says nothing).
     for (s64 i = 0; i < declared.count; i++) {
         Generic_Binding *b = &declared[i];
         Ast_Var *var = ast_new<Ast_Var>(c->arena, AST_VAR, b->declared);
         var->name = b->name;
         var->type = b->is_type ? &type_type : b->type;
+        var->is_guess = !var->type;
         array_add(&modify->vars, var);
     }
     Ast_Proc *proc = modify->proc;
@@ -3395,9 +3401,10 @@ void check_generic_names(Checker *c, Ast_Proc *generic) {
 // parameters; each type parameter bound to an Ast_Alias at its '$' with no
 // type (aliased null), which resolves to no type and says nothing more,
 // as one whose own mistake was said does; each constant one to an
-// Ast_Const at its '$' with its name and type, worked out, but no value. Its
-// signature is checked, then its body, with the generic's had_errors
-// passed over (checker.cpp's check_body). It joins file->shadows alone.
+// Ast_Const at its '$' with its name and type, worked out, but no value, nor
+// a type when the parameter's own check refused it. Its signature is
+// checked, then its body, with the generic's had_errors passed over
+// (checker.cpp's check_body). It joins file->shadows alone.
 static void check_shadow(Checker *c, Ast_Proc *generic) {
     Ast_Instance *inst = arena_new<Ast_Instance>(c->arena);
     inst->generic = generic;
@@ -3422,7 +3429,9 @@ static void check_shadow(Checker *c, Ast_Proc *generic) {
         }
         // Its type is needed: what finds a constant worked out
         // (RESOLVE_DONE) may take it to have one, as an instance's binding
-        // always does (ring_sum's r: Ring($T, $N) crashed without it).
+        // always does (ring_sum's r: Ring($T, $N) crashed without it). A
+        // refused parameter's is null: checker.cpp's resolve_declared_type
+        // copes with a constant that has neither type nor value.
         Ast_Const *constant = ast_new<Ast_Const>(c->arena, AST_CONST, b->declared);
         constant->name = b->name;
         constant->type = b->type;
