@@ -907,7 +907,7 @@ static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet
     if (found->second && !quiet) {
         // Said again at the end, in load order (check_decided_names).
         if (c->deciding && !check_said_ambiguous(c, at)) {
-            array_add(&c->file->decided_names, {name, at, nullptr, at, c->diag->messages.count, false});
+            array_add(&c->file->decided_names, {name, at, nullptr, c->condition_name, c->diag->messages.count, false});
         }
         say_ambiguous(c, name, at, found->first, found->second);
         return nullptr;
