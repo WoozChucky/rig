@@ -749,6 +749,31 @@ TEST(a_shadow_links_past_its_generics_mistakes) {
     arena_free(&a);
 }
 
+TEST(a_shadow_finds_the_instances_made) {
+    // A shadow makes no instance, but finds those the program's code made
+    // (check_instance's c->shadowing, and check_struct_instance's): in g,
+    // which nothing calls, the call of f is of main's f(T = int), so a has
+    // its result's type, and the Box(int) written is that type too.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "Box :: struct (T: Type) { v: T; }\n"
+                "f :: (x: $T) -> Box(T) { b: Box(T); b.v = x; return b; }\n"
+                "g :: (y: $T) -> T { a := f(5); c: Box(int); d := c.v; return y; }\n"
+                "main :: () { x := f(5); }\n",
+            &x);
+    CHECK(x.file->instances.count == 1 && x.file->shadows.count == 2);
+    Array<Ast *> &body = x.file->shadows[1]->proc->body->statements;
+    CHECK_EQ(body.count, 4);
+    Ast_Call *call = (Ast_Call *)((Ast_Var *)body[0])->value;
+    CHECK(call->kind == AST_CALL && call->proc == x.file->instances[0]->proc);
+    Type *box = proc_named(&x, "main")->body->statements[0]->type;
+    CHECK_STR(type_name(&a, box), "Box(int)");
+    CHECK(body[0]->type == box && body[1]->type == box);
+    CHECK(body[2]->type == &type_int);
+    indexed_free(&x);
+    arena_free(&a);
+}
+
 TEST(scopes_are_kept) {
     // In editor mode the checker keeps each scope it opens, a body's or a
     // block's, one with no names too, and what each declares (Ast_File's
