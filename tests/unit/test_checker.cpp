@@ -21530,6 +21530,45 @@ TEST(imports_not_passed_on) {
     arena_free(&a);
 }
 
+TEST(operators_compared_early_look_their_names_up_there) {
+    // A use met before the operators' signatures are checked compares every
+    // pair. Loop, found in a circle as the last two are checked for it, has
+    // no type then, so the first may be the second's twin, and its X, which
+    // two imports have, is looked up, and said, in the instance the use is
+    // in.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "operators_compared_early");
+    write_scope_module(&a, dir, "m", "module.rig", "X :: struct { v: int; }\n");
+    write_scope_module(&a, dir, "n", "module.rig", "X :: struct { v: int; }\n");
+    String text = str("#import \"m\";\n#import \"n\";\n"
+                      "A :: struct { v: int; }\n"
+                      "G :: #run f(1);\n"
+                      "f :: (x: $T) -> int { a: A; b := -a; return 1; }\n"
+                      "operator - :: (a: Loop, b: X) -> int { return 1; }\n"
+                      "operator - :: (a: A, b: A) -> int { return 1; }\n"
+                      "operator - :: (a: A) -> int { return 1; }\n"
+                      "operator - :: (a: [2]Loop, b: A) -> int { return 1; }\n"
+                      "operator - :: (a: [2]Loop, b: A) -> int { return 1; }\n"
+                      "Loop :: struct { l: Loop; }\n"
+                      "main :: () { }\n");
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, text));
+    Diagnostics d = {};
+    check(load_program(&a, &d, path, text), &a, &d);
+    diag_sort(&d);
+    CHECK_EQ(d.messages.count, 2);
+    if (d.messages.count == 2) {
+        CHECK_EQ(d.messages[0].pos.line, 6);
+        CHECK_EQ(d.messages[0].pos.col, 28);
+        CHECK(string_eq(string_slice(d.messages[0].message, 0, 11), str("'X' is both")));
+        String chain = string_printf(&a, "    in 'f' with T = int, called at " STR_FMT ":4:11\n", STR_ARG(path));
+        CHECK_STR(d.messages[0].context, string_cstr(&a, chain));
+        CHECK_STR(d.messages[1].message, "'Loop' contains itself; it can hold a pointer to itself, *Loop");
+    }
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(import_ambiguity) {
     // Two imports' public Color, used: an error at each use, said once
     // however many times the use is looked up, naming both in load order,

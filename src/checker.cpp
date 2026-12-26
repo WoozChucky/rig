@@ -5712,21 +5712,24 @@ struct Same_Operands {
     s64 next;   // the next of them, or the declarations' count
 };
 
-// Lists the declarations `declared` of an operator, their parameters checked,
-// by their operands' types into *lists. The key is the sum of a hash of each
-// type, so swapped operands have the same. The generic ones, compared as
-// written (generic_operands_alike), are all in one list, and one with an
-// operand whose type isn't known, which is declared twice beside none, is
-// alone.
-static void list_same_operands(Checker *c, Array<Ast_Proc *> declared, Array<Same_Operands> *lists) {
+// Lists the declarations `declared` of an operator by their operands' types
+// into *lists, all in one list unless every signature is checked
+// (`all_checked`). The key is the sum of a hash of each type, so swapped
+// operands have the same. The generic ones, compared as written
+// (generic_operands_alike), are all in one list, and one with an operand
+// whose type isn't known, which is declared twice beside none, is alone.
+static void list_same_operands(Checker *c, Array<Ast_Proc *> declared, bool all_checked,
+                               Array<Same_Operands> *lists) {
     Table<s64> first_of = {};  // by the key, the first of a list
     for (s64 i = 0; i < declared.count; i++) {
         array_add(lists, Same_Operands{i, i, declared.count});
         Ast_Proc *proc = declared[i];
-        if (!operands_known(proc)) continue;
         u64 sum = 0;
-        for (s64 k = 0; k < proc->params.count && !proc->is_generic; k++) {
-            sum += hash_add(0, (u64)proc->params[k]->type);
+        if (all_checked) {
+            if (!operands_known(proc)) continue;
+            for (s64 k = 0; k < proc->params.count && !proc->is_generic; k++) {
+                sum += hash_add(0, (u64)proc->params[k]->type);
+            }
         }
         String key = {(const u8 *)&sum, (s64)sizeof sum};
         s64 *found = table_get(&first_of, key);
@@ -5755,10 +5758,14 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
     // none: only those lay out their results' types.
     //
     // A library may declare an operator for each of thousands of types, so
-    // once the parameters' types are checked only the pairs whose operands
-    // have the same are looked at (list_same_operands). Until then every
-    // pair is, which only a use met before check()'s pass over the
-    // declarations ends needs, one in a global's value say.
+    // once every signature is checked only the pairs whose operands have the
+    // same types are looked at (list_same_operands). Until then, for a use
+    // met before check()'s pass over the declarations ends, one in a
+    // global's value say, every pair is, both times: comparing two looks up
+    // their operands' names, which may say a mistake, a name two imports
+    // have, in the instance the use is in, and the second time looks up more
+    // when checking the parameters found a struct in a circle, which then
+    // has no type.
     Array<bool> needed = {};
     bool all_checked = true;
     for (s64 i = 0; i < declared.count; i++) {
@@ -5776,7 +5783,7 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
         needed[i] = false;
     }
     Array<Same_Operands> lists = {};
-    list_same_operands(c, declared, &lists);
+    list_same_operands(c, declared, all_checked, &lists);
     for (s64 i = 0; i < declared.count; i++) {
         for (s64 j = lists[i].first; j < i; j = lists[j].next) {
             if (declared_twice(c, declared[j], declared[i]) == TWICE_NOT) continue;
