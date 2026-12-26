@@ -14678,6 +14678,47 @@ static const char *with_generic_max(Arena *a, const char *rest) {
     return string_cstr(a, string_printf(a, "%s%s", GENERIC_MAX, rest));
 }
 
+TEST(instances_are_found_again_among_many) {
+    // A hundred sets of bindings, types and constants, each asked for by two
+    // calls: one instance each, in the order of the first calls. A set that
+    // differs in one binding, a string's bytes included, is another; and
+    // two whose names give one symbol are told apart by the later's number.
+    Arena a = arena_make();
+    Array<u8> text = {};
+    add_text(&text, str("f :: (x: $T, $N: int, $S: string) { }\n"
+                        "Ring :: struct (T: Type, N: int) { v: [N]T; }\n"
+                        "g :: (r: Ring($T, $N)) { }\n"
+                        "main :: () {\n"));
+    for (s64 i = 0; i < 200; i++) {
+        s64 k = i % 100;
+        add_text(&text, string_printf(&a, "    a%lld: [%lld]%s;\n", (long long)i, (long long)(k / 4),
+                                      k % 2 ? "int" : "u8"));
+        add_text(&text, string_printf(&a, "    f(a%lld, %lld, \"%s\");\n", (long long)i, (long long)(k % 4 / 2),
+                                      k % 3 ? "a b" : "a_b"));
+        add_text(&text, string_printf(&a, "    r%lld: Ring(%s, %lld);\n    g(r%lld);\n", (long long)i,
+                                      k % 2 ? "int" : "u8", (long long)(k / 2), (long long)i));
+    }
+    add_text(&text, str("    b: *[]int;\n    f(b, 0, \"x\");\n    d: []*int;\n    f(d, 0, \"x\");\n}\n"));
+    array_add(&text, (u8)0);
+    Checked c = check_src(&a, (const char *)text.data);
+    CHECK_STR(messages(&a, &c.list->diag), "");
+    Ast_Proc *f = (Ast_Proc *)global_named(&c, "f"), *g = (Ast_Proc *)global_named(&c, "g");
+    CHECK_EQ(f->instances.count, 102);
+    CHECK_EQ(g->instances.count, 100);
+    CHECK_EQ(((Ast_Struct *)global_named(&c, "Ring"))->instances.count, 100);
+    if (f->instances.count == 102 && g->instances.count == 100) {
+        CHECK_STR(f->instances[0]->name, "f(T = [0]u8, N = 0, S = \"a_b\")");
+        CHECK_STR(f->instances[1]->symbol, "f$T$$0$int$N$0$S$$ab$");
+        CHECK_STR(f->instances[99]->name, "f(T = [24]int, N = 1, S = \"a_b\")");
+        CHECK_STR(f->instances[100]->symbol, "f$T$$$$int$N$0$S$$x$");
+        CHECK_STR(f->instances[101]->symbol, "f$T$$$$int$N$0$S$$x$$102");
+        CHECK_STR(g->instances[99]->symbol, "g$T$int$N$49");
+    }
+    token_list_free(c.list);
+    array_free(&text);
+    arena_free(&a);
+}
+
 TEST(instances_are_one_per_set_of_types) {
     // Each set of types a call infers makes one instance, which every call
     // with that set shares: int and s64 are two types, float and float32
@@ -15005,8 +15046,11 @@ TEST(a_numbered_symbol_is_checked_again) {
     Ast_Instance first = {}, second = {};
     first.symbol = str("g$T$$$$int$N$2$3");
     second.symbol = str("g$T$$$$int$N$2");
-    array_add(&generic.instances, &first);
-    array_add(&generic.instances, &second);
+    Ast_Instance *earlier[] = {&first, &second};
+    for (Ast_Instance *made : earlier) {
+        array_add(&generic.instances, made);
+        *symbol_link(&generic, made->symbol) = made;
+    }
     CHECK_STR(instance_symbol(&a, &generic, str("g(T = []*int, N = 2)")), "g$T$$$$int$N$2$4");
     CHECK_STR(instance_symbol(&a, &generic, str("g(T = int, N = 2)")), "g$T$int$N$2");
     array_free(&generic.instances);

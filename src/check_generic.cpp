@@ -1775,15 +1775,34 @@ static bool same_bindings(Array<Ast *> made, Array<Generic_Binding> bindings) {
     return true;
 }
 
-// The instance whose bindings are `bindings` in `cache`, a generic's
-// instances (Ast_Proc.instances, Ast_Struct.instances), made already, or
-// null: compared binding by binding, a type by its Type * (every type
-// exists once), a constant by its type and value (same_bindings).
-static Ast_Instance *find_instance(Array<Ast_Instance *> cache, Array<Generic_Binding> bindings) {
-    for (s64 i = 0; i < cache.count; i++) {
-        if (same_bindings(cache[i]->bindings, bindings)) return cache[i];
+// The link that holds the instance whose bindings are `bindings` among
+// those of a generic, made already, or the empty one where it would go:
+// `root` is the generic's hash tree (Ast_Proc.by_bindings,
+// Ast_Struct.by_bindings). They're compared binding by binding, a type by
+// its Type * (every type exists once), a constant by its type and value
+// (same_bindings), and hashed by the same. An instance's binding made again
+// since may have no type now (checker.cpp's made_again_bindings): then it's
+// no bindings' instance, and one made after it goes below it.
+static Ast_Instance **bindings_link(Ast_Instance **root, Array<Generic_Binding> bindings) {
+    u64 hash = 0;
+    for (s64 i = 0; i < bindings.count; i++) {
+        Generic_Binding *b = &bindings[i];
+        hash = hash_add(hash, (u64)b->type);
+        if (b->is_type) continue;
+        bool text = b->type->kind == TYPE_STRING;
+        hash = hash_add(hash, text ? hash_string(constant_string(b->value)) : b->value->constant);
     }
-    return nullptr;
+    Ast_Instance **at = root;
+    while (*at && !same_bindings((*at)->bindings, bindings)) at = hash_tree_next((*at)->next_by_bindings, &hash);
+    return at;
+}
+
+// Adds `inst`, just made for `bindings`, to the hash tree at `root`
+// (bindings_link), looked for again: making it may have made another of the
+// generic's, an enum's value worked out for its bindings.
+static void add_by_bindings(Ast_Instance **root, Array<Generic_Binding> bindings, Ast_Instance *inst) {
+    Ast_Instance **link = bindings_link(root, bindings);
+    if (!*link) *link = inst;
 }
 
 // The binding a constant parameter's argument, b->value, makes in an
@@ -1807,6 +1826,17 @@ static Ast_Const *constant_binding(Checker *c, Generic_Binding *b) {
     return constant;
 }
 
+// The link that holds the instance of `generic` whose symbol is `symbol`, or
+// the empty one where it would go, in its hash tree (Ast_Proc.by_symbol). An
+// operator's instance, named again once it's added (make_instance), is found
+// by neither name then: no instance is given such a symbol first.
+static Ast_Instance **symbol_link(Ast_Proc *generic, String symbol) {
+    u64 hash = hash_add(0, hash_string(symbol));
+    Ast_Instance **at = &generic->by_symbol;
+    while (*at && !string_eq((*at)->symbol, symbol)) at = hash_tree_next((*at)->next_by_symbol, &hash);
+    return at;
+}
+
 // An instance's symbol (spec 10.7): its name without its spaces and its last
 // ')', every byte that isn't a letter, a digit or '_' made '$', which no name
 // Rig writes has (checker.cpp's add_symbol_bytes, as an operator's symbol is
@@ -1815,21 +1845,17 @@ static Ast_Const *constant_binding(Checker *c, Generic_Binding *b) {
 // one, f$T$$$$int: the later is told apart by its number among its generic's
 // instances, from 1, f$T$$$$int$2. A name may itself end in '$' and digits,
 // so that may be an earlier one's symbol too: then the next number is tried,
-// until one is no other's.
+// until one is no other's (symbol_link).
 static String instance_symbol(Arena *a, Ast_Proc *generic, String name) {
     Array<u8> text = {};
     add_symbol_bytes(&text, name, 0, name.count - 1);
     String base = string_copy(a, {text.data, text.count});
     array_free(&text);
     String symbol = base;
-    for (s64 number = generic->instances.count + 1;; number++) {
-        bool taken = false;
-        for (s64 i = 0; i < generic->instances.count && !taken; i++) {
-            taken = string_eq(generic->instances[i]->symbol, symbol);
-        }
-        if (!taken) return symbol;
+    for (s64 number = generic->instances.count + 1; *symbol_link(generic, symbol); number++) {
         symbol = string_printf(a, STR_FMT "$%lld", STR_ARG(base), (long long)number);
     }
+    return symbol;
 }
 
 // The bindings an instance makes of `bindings`, into *made, in order: an
@@ -1902,6 +1928,8 @@ static Ast_Instance *make_instance(Checker *c, Ast_Proc *generic, Array<Generic_
     inst->made_in = c->instance;
     inst->depth = c->instance ? c->instance->depth + 1 : 1;
     array_add(&generic->instances, inst);
+    add_by_bindings(&generic->by_bindings, bindings, inst);
+    *symbol_link(generic, inst->symbol) = inst;
     array_add(&c->file->instances, inst);
     check_proc_signature(c, inst->proc);
     // An operator's instance (spec 7.13) is named as an operator is, by its
@@ -2035,7 +2063,7 @@ void check_generic_modify(Checker *c, Ast *generic) {
 //    checked, false: it never runs, and its uses say nothing, as when it
 //    failed (3).
 // 2. The block's cache (Ast_Modify.runs), the generic's, program-wide: a
-//    run given the same bindings, compared as find_instance compares an
+//    run given the same bindings, compared as bindings_link compares an
 //    instance's (same_bindings). With none, the bindings given are made
 //    (make_bindings), the cache's key, and the block runs for them
 //    (run.cpp's compile_time_modify), unless a C part sized only now is of
@@ -2136,7 +2164,8 @@ Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *
     // the bindings the block leaves. No user is recorded: the shadow is no
     // code of the program's.
     if (c->shadowing) {
-        Ast_Instance *inst = inferred && !generic->modify ? find_instance(generic->instances, bindings) : nullptr;
+        Ast_Instance *inst =
+            inferred && !generic->modify ? *bindings_link(&generic->by_bindings, bindings) : nullptr;
         array_free(&bindings);
         return inst && !inst->had_errors ? inst->proc : nullptr;
     }
@@ -2146,16 +2175,15 @@ Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *
         inferred = false;
     }
     if (inferred) {
-        Ast_Instance *inst = find_instance(generic->instances, bindings);
+        Ast_Instance *inst = *bindings_link(&generic->by_bindings, bindings);
         if (!inst) inst = make_instance(c, generic, bindings, called_at);
         // Who calls it, for `rig build` to leave out what only tests reach
         // (ast.h's Ast_Instance.users): the procedure whose body this call
         // is in, null outside any body.
         if (inst) {
             Ast_Proc *user = c->in_code ? c->proc : nullptr;
-            bool known = false;
-            for (s64 i = 0; i < inst->users.count && !known; i++) known = inst->users[i] == user;
-            if (!known) array_add(&inst->users, user);
+            Array<Ast_Proc *> &users = inst->users;
+            if (!users.count || users[users.count - 1] != user) array_add(&users, user);
         }
         // An instance whose signature had errors, said where it was made,
         // stays cached, so they're said once; the calls with its bindings
@@ -2937,7 +2965,7 @@ void name_struct_instance(Checker *c, Ast_Instance *inst) {
 
 // A new instance of generic struct `generic` for `bindings`, the ones its
 // #modify block left if it has one (modify_bindings, spec 7.12), made where
-// the written type at `used_at` needs it, once find_instance found none:
+// the written type at `used_at` needs it, once bindings_link found none:
 // its tree copied (ast_clone), no longer generic, its bindings made as a
 // procedure instance's are (make_bindings), named Map(string, int) (each
 // binding's value as the program would write it: a type as type_name writes
@@ -2985,6 +3013,7 @@ static Ast_Instance *make_struct_instance(Checker *c, Ast_Struct *generic, Array
     inst->made_in = c->instance;
     inst->depth = c->instance ? c->instance->depth + 1 : 1;
     array_add(&generic->instances, inst);
+    add_by_bindings(&generic->by_bindings, bindings, inst);
     array_add(&c->file->struct_instances, inst);
     return inst;
 }
@@ -3017,7 +3046,7 @@ Type *check_struct_instance(Checker *c, Ast_Struct *generic, String qualifier, A
     // runs nothing, as its call doesn't (check_instance): the instance made
     // already, if any, and none for a generic with a #modify block.
     if (c->shadowing) {
-        Ast_Instance *inst = bound && !generic->modify ? find_instance(generic->instances, bindings) : nullptr;
+        Ast_Instance *inst = bound && !generic->modify ? *bindings_link(&generic->by_bindings, bindings) : nullptr;
         array_free(&bindings);
         return inst ? inst->structure->declared : nullptr;
     }
@@ -3035,7 +3064,7 @@ Type *check_struct_instance(Checker *c, Ast_Struct *generic, String qualifier, A
     }
     Ast_Instance *inst = nullptr;
     if (bound) {
-        inst = find_instance(generic->instances, bindings);
+        inst = *bindings_link(&generic->by_bindings, bindings);
         if (!inst) inst = make_struct_instance(c, generic, bindings, used_at);
     }
     array_free(&bindings);
