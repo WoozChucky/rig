@@ -892,17 +892,18 @@
 //   "'LEVEL' is declared in a top-level #if, so it can't decide another
 //   top-level #if", at the use: it can't be known before the #ifs that
 //   declare it are decided. Only a declaration the use's file would see
-//   counts (spec 2.14): another scope's #scope_module name, or another
-//   file's #scope_file one, is no name of the file's, and is unknown. A
-//   name in a file not read yet is unknown, as one declared nowhere is
-//   (unless a load or a condition has failed, or a block comment is never
-//   closed). A condition in a file a branch read uses the base's names too,
-//   as the #imports show them that such files of its scope have outside every
-//   #if, a named import's name with them (issue #442, checker.cpp's
-//   name_since_the_base); any other condition sees nothing of those files'
-//   #imports. A #run reached from a condition, one whose operand is a
-//   constant too, is "a top-level #if's condition can't run code while
-//   compiling, for now", at the #run, which then has no value
+//   (spec 2.14), or reach through a named import, as C.LEVEL, counts:
+//   another scope's #scope_module name, or another file's #scope_file one,
+//   is no name of the file's, and is unknown, or as C.LEVEL none of C's
+//   public names. A name in a file not read yet is unknown, as one declared
+//   nowhere is (unless a load or a condition has failed, or a block comment
+//   is never closed). A condition in a file a branch read uses the base's
+//   names too, as the #imports show them that such files of its scope have
+//   outside every #if, a named import's name with them (issue #442,
+//   checker.cpp's name_since_the_base); any other condition sees nothing of
+//   those files' #imports. A #run reached from a condition, one whose
+//   operand is a constant too, is "a top-level #if's condition can't run
+//   code while compiling, for now", at the #run, which then has no value
 //   (has_failed_run). A condition in a body has neither limit.
 // - What the decider works out on the way (a constant's value, a struct's
 //   layout and Type, a signature) stays on the nodes, its messages said: the
@@ -920,9 +921,14 @@
 //   #if, so it can't decide another top-level #if" (or "is loaded by a
 //   #load in ..."), and one two imports have what any use of it is,
 //   "'Byte' is both m's (at ...) and n's (at ...); ...", at the first use a
-//   condition reached. After that check() says nothing more (a top-level
-//   name declared twice, say, was said before), and it runs no code: the
-//   branches were picked on another meaning.
+//   condition reached. So is a built-in type's name, u8 in u8 == T, when a
+//   branch gives the file a constant, a procedure, a variable, a library or
+//   a named import of that name (issue #449; "is imported by an #import in
+//   ..." when a branch's #import shows it). After that check() says nothing
+//   more (a top-level name declared twice, say, was said before), and it
+//   runs no code: the branches were picked on another meaning. What a
+//   condition said of such a name's old value, `#if N` of an import's int,
+//   is taken back (issue #445), so a mistake as plain as that is one error.
 //
 // Type information and Any (issue #153, spec 3.16, 5.19).
 // - type_info(T) is the address of T's description, a *Type_Info: Preload
