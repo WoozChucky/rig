@@ -20688,6 +20688,18 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
                            "#if size_of(Byte) == 1 { Byte :: u16; }\nT :: NT;\nNT :: 5;\nmain :: () { }\n"),
               "main.rig:3:18: 'T' is not a type\n"
               "main.rig:5:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // And so does a condition's note of a constant, or of an alias of one,
+    // whose own mistake is found only after, so isn't said.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nS :: struct { a: X; b: Byte; }\n#if size_of(S) > 4 { }\n"
+                           "#if size_of(Byte) == 1 { Byte :: u16; }\nT :: X;\nX :: 1 + \"a\";\nmain :: () { }\n"),
+              "main.rig:2:18: 'X' is not a type\n"
+              "main.rig:2:24: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nS :: struct { a: T; b: Byte; }\n#if size_of(S) > 4 { }\n"
+                           "#if size_of(Byte) == 1 { Byte :: u16; }\nT :: X;\nX :: 1 + \"a\";\nmain :: () { }\n"),
+              "main.rig:2:18: 'T' is not a type\n"
+              "main.rig:2:24: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
     arena_free(&a);
 }
 
