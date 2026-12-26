@@ -6645,6 +6645,9 @@ static void index_branches(Checker *c) {
 // taken from here on change of a name found so is told at the end
 // (check_decided_names), as of any an import had.
 static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet) {
+    // A built-in type's name, which a constant may have too, means the type
+    // here, as when a branch declares the constant (report_undeclared).
+    if (type_from_name(name)) return nullptr;
     index_branches(c);
     s32 scope = check_scope_of(c, at.file);
     Check_Scope *in_file = &c->joined_files[at.file], *in_scope = &c->joined_scopes[scope];

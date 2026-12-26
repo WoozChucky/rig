@@ -20671,6 +20671,7 @@ TEST(a_condition_in_what_a_branch_read_uses_what_was_read_outside) {
     write_scope_module(&a, dir, "loud", "module.rig", "#import \"sound\";\n");
     write_scope_module(&a, dir, "quiet", "module.rig", "#scope_module\nDEBUG :: 3;\n");
     write_scope_module(&a, dir, "named", "module.rig", "DEBUG :: #import \"other\";\n");
+    write_scope_module(&a, dir, "types", "module.rig", "u8 :: 3;\nu16 :: 3;\n");
 #define PICKS " { ZERO :: 0; } else { ZERO :: 1; }\n"
 #define USES "f :: () { n := 1 / ZERO; }\n"
     const char *reads = "#import \"m\";\n#if true { #import \"sound\"; }";
@@ -20708,6 +20709,10 @@ TEST(a_condition_in_what_a_branch_read_uses_what_was_read_outside) {
          "#if true { #import \"m\"; #import \"sound\"; }\n#import \"m\";", in_sound},
         {"#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr,
          "#import \"m\";\n#if true { #import \"m\"; #import \"sound\"; }", in_sound},
+        // A built-in type's name is the type's all the same, whatever constant
+        // or named import has it.
+        {"#import \"types\";\ns8 :: #import \"types\";\n#if u8 != u16 && s8 != s16" PICKS USES, nullptr, nullptr,
+         "#import \"types\";\n#if true { #import \"sound\"; }", "modules/sound/module.rig:4:18: division by zero\n"},
     };
     check_branch_read_cases(&a, dir, cases, (s64)(sizeof cases / sizeof *cases));
 #undef USES
