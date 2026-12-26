@@ -6723,9 +6723,13 @@ static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, s64 ke
 // (holds_own_mistake), not for each note, and the notes are withdrawn
 // together, in one pass (diag_withdraw); nothing sorts the messages before:
 // the driver prints them once check() is done, and a #run's exit() before
-// that prints them only after calling this (withdraw_at_exit). Frees the
-// list. Returns how many notes it withdrew were said before check() began,
-// index < said_before: a decider's, which check()'s return leaves out.
+// that prints them only after calling this (withdraw_at_exit). Every message
+// from Checker.kept_messages on, whatever it says, is withdrawn with them,
+// when a name that decided a top-level #if means something else now: the
+// program they're about isn't the one written (check_decided_names). Frees
+// the list. Returns how many notes it withdrew were said before check()
+// began, index < said_before: a decider's, which check()'s return leaves
+// out.
 static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     Ast_File *file = c->file;
     Diagnostics *d = c->diag;
@@ -7029,9 +7033,11 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     }
 
     // Last, the notes that repeat a constant's own mistake are withdrawn,
-    // the ones a decider said too: its notes wait for this. One the decider
-    // said was counted in errors_before, so it's added back: check() says
-    // whether it said an error of its own.
+    // the ones a decider said too: its notes wait for this. So is all that
+    // was said after a name that decided a top-level #if was found to mean
+    // something else (check_decided_names). A note the decider said was
+    // counted in errors_before, so it's added back: check() says whether it
+    // said an error of its own.
     s64 withdrawn_before = withdraw_repeated_not_a_type(&c, said_before);
     d->at_exit = nullptr;
     d->at_exit_data = nullptr;
