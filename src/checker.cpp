@@ -3317,6 +3317,7 @@ static void find_node_at(Ast *node, void *data) {
 static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
     Array<Decided_Name> *names = &c->file->decided_names;
     Array<Ast *> *globals = &c->file->globals;
+    Array<Ast_Proc *> *procs = &c->file->procs;
     s64 first = failed->noted;
     while (first < failed->noted_end && !(*names)[first].changed) first++;
     for (s64 m = failed->said; m < failed->said_end && first < failed->noted_end; m++) {
@@ -3325,6 +3326,7 @@ static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
             Node_At place = {c, start, nullptr};
             find_node_at(failed->condition, &place);
             for (s64 i = 0; i < globals->count && !place.found; i++) find_node_at((*globals)[i], &place);
+            for (s64 i = 0; i < procs->count && !place.found; i++) find_node_at((*procs)[i], &place);
             if (!place.found) continue;
             start = place.found->start;
             end = place.found->span_end;

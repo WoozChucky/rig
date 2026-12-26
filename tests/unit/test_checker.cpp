@@ -21096,6 +21096,7 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
         {"#if N { }\n#if !N { }\n#if N == true { }", "", "2:5", ""},
         {"K :: N;\n#if K { }", "", "2:6", ""},
         {"K :: N == \"a\";\n#if !K { }", "", "2:6", ""},
+        {"f :: (a: [N + \"a\"]u8) { }\n#if f == null { }", "", "2:11", ""},
         // Each "'T' is not a type", of which a program keeps the first.
         {"T :: N;\n#if size_of(T) == 1 { }\n#if size_of(T) == 2 { }", "", "2:6", ""},
         // One error in each of two instances.
