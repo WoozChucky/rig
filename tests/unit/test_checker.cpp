@@ -20770,6 +20770,8 @@ TEST(a_condition_in_what_a_branch_read_uses_nothing_a_branch_gave) {
          "modules/sound/module.rig:2:1: expected identifier, found 'struct'\n"},
         {"#import \"m\";\n#import \"wrong\";\n#if DEBUG { }\n", nullptr, nullptr, reads,
          "modules/wrong/module.rig:1:1: expected identifier, found 'struct'\n"},
+        {"#import \"wrong\";\n#if DEBUG { }\n", nullptr, nullptr, "#import \"wrong\";\n#if true { #import \"sound\"; }",
+         "modules/wrong/module.rig:1:1: expected identifier, found 'struct'\n"},
         // What an #if gave m, which main.rig imports, x.rig sees with it, so
         // the message is that and not that o has the name too.
         {nullptr, nullptr, "#import \"o\";\n#if GIVEN { }\n",
