@@ -1501,8 +1501,9 @@ struct Ast_File {
     // written, in the order said (Constant_Not_A_Type): kept on the tree,
     // not the Checker, so a decider's notes (a struct a top-level #if's
     // condition lays out) wait for check() too, which withdraws the ones
-    // that repeat X's own mistake and frees the list, at its end or as a
-    // #run's exit() ends the process (checker.cpp's withdraw_at_exit).
+    // that repeat X's own mistake, or what an earlier use of an alias says,
+    // and frees the list, at its end or as a #run's exit() ends the process
+    // (checker.cpp's withdraw_at_exit).
     Array<Constant_Not_A_Type> constants_not_types;
     // Each name a decider found among the imports' (spec 4.9), in the order
     // it looked, one use more than once maybe: a branch taken then or later

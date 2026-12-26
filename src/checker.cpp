@@ -289,8 +289,9 @@ static Type *resolve_proc_type(Checker *c, Ast_Type *written) {
 // value names, `X :: K + 1;` with `K :: 1 + "a";`. That's decided then,
 // not at the use, which may come before the constant is worked out, so a
 // use before the declaration and one after it get the same answer
-// (withdraw_repeated_not_a_type). A name declared nowhere is
-// "unknown type 'foo'", unless a #load or a top-level #if's condition
+// (withdraw_repeated_not_a_type). So is an alias's of what is no type taken
+// back, when an earlier use says it (follow_alias). A name declared nowhere
+// is "unknown type 'foo'", unless a #load or a top-level #if's condition
 // failed, or a block comment is never closed: the missing file, the
 // branches never decided or the comment may declare it
 // (Checker.lost_a_file). A decider says instead, of a name a top-level #if's
