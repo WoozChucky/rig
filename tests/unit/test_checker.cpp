@@ -21027,6 +21027,9 @@ TEST(a_built_in_types_name_a_condition_read_keeps_its_meaning) {
          "main.rig:1:12: 'u8' is a built-in type\n"},
         {nullptr, nullptr, nullptr, "#if true { u8 :: struct { } }\n#if u8 != s8 { }",
          "main.rig:1:12: 'u8' is a built-in type\n"},
+        // Two names of one type are two names.
+        {nullptr, nullptr, nullptr, "#if true { float :: 3; float32 :: 4; }\n#if float == float32 { }",
+         SAID("main.rig:2:5", "float", DECLARED) SAID("main.rig:2:14", "float32", DECLARED)},
     };
     check_branch_read_cases(&a, dir, refused, (s64)(sizeof refused / sizeof *refused));
 #undef BOTH

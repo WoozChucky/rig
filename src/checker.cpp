@@ -6863,10 +6863,12 @@ bool check_in_a_branch(Checker *c, String name, Position at, s32 module) {
 // called u8, which check_const_value says.
 static void check_decided_names(Checker *c) {
     Array<Decided_Name> *names = &c->file->decided_names;
-    Table<bool> said = {};  // the declarations and built-in types something was said of, by their addresses
+    // What something was said of: the declarations, by their addresses, and
+    // the built-in types' names, as float and float32 are one type.
+    Table<bool> said = {};
     for (s64 i = 0; i < names->count; i++) {
         Decided_Name *read = &(*names)[i];
-        const void *meant = read->decl ? (const void *)read->decl : type_from_name(read->name);
+        String meant = read->decl ? pointer_key((const void *const *)&read->decl) : read->name;
         s64 before = c->diag->messages.count;
         Ast *now = check_top_level_name(c, read->name, read->at);
         if (read->ambiguous >= 0) {
@@ -6885,13 +6887,13 @@ static void check_decided_names(Checker *c) {
         }
         read->changed = true;
         if (now && is_broken_entry(now)) continue;
-        if (table_get(&said, pointer_key(&meant))) {
+        if (table_get(&said, meant)) {
             // Two imports' name is told at each use looked up: once here.
             if (before < c->diag->messages.count) array_add(&c->withdrawn_messages, before);
             continue;
         }
         if (now) say_in_a_branch(c, read->name, read->at, now, !read->decl && !written_in_a_branch(c, now));
-        table_put(&said, string_copy(c->arena, pointer_key(&meant)), true);
+        table_put(&said, meant, true);
         c->kept_messages = c->diag->messages.count;
         c->file->no_compile_time_code = true;
     }
