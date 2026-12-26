@@ -7847,6 +7847,7 @@ TEST(a_declaration_in_column_1_inside_a_body) {
         {"h :: () { }\n#import \"n\";", "(proc h (params) (block))\n(import \"n\")"},
         {"#load \"n.rig\";\nh :: () { }", "(load \"n.rig\")\n(proc h (params) (block))"},
         {"h :: () { }\n#load \"n.rig\";", "(proc h (params) (block))\n(load \"n.rig\")"},
+        {"N :: P.{1};\nh :: () { }", "(const N (literal P (int 1)))\n(proc h (params) (block))"},
         {"h :: () { }\n#run g();", "(proc h (params) (block))\n(run (call g))"},
         {"#if A { x: int; }\nh :: () { }", "(#if (name A) (block (var x int)))\n(proc h (params) (block))"},
         {"h :: () { }\n#if A { x: int; }", "(proc h (params) (block))\n(#if (name A) (block (var x int)))"},
@@ -7859,11 +7860,21 @@ TEST(a_declaration_in_column_1_inside_a_body) {
         CHECK_STR(dump, (const char *)string_printf(&a, "(proc f (params) (block (call g) (call k)))\n%s\n"
                                                         "(proc m (params) (block))\n", pasted[i].dump).data);
     }
+    // One with a stray ')' in it still ends at its '}'.
+    parse_src(&a, "f :: () {\n    g();\nh :: () { g); }\n    k();\n}\nm :: () { }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n3:12: expected ';', found ')'\n");
     // A #scope_ directive is that of what comes after the body, not of it.
     dump = parse_src(&a, "f :: () {\n    g();\n#scope_file\n    k();\n}\nm :: () { }\n", &errors);
     CHECK_STR(errors, "3:1: expected '}', found directive\n");
     CHECK_STR(dump, "(proc f (params) (block (call g) (call k)))\n(scope_file (proc m (params) (block)))\n");
-    // It ends at its own '}', and a block after that is the body's.
+    // It ends at its own '}', and an #if, an else or a block after that is the
+    // body's.
+    dump = parse_src(&a, "f :: () {\n    g();\nh :: () { }\n    #if A { g(); }\n    g();\n}\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n");
+    CHECK_STR(dump, "(proc f (params) (block (call g) (#if (name A) (block (call g))) (call g)))\n(proc h (params) (block))\n");
+    dump = parse_src(&a, "f :: () {\n    if a { }\nh :: () { }\n    else { g(); }\n    k();\n}\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n4:5: expected an expression, found 'else'\n");
+    CHECK_STR(dump, "(proc f (params) (block (if (name a) (block)) (error) (call k)))\n(proc h (params) (block))\n");
     dump = parse_src(&a, "f :: () {\n    g();\nh :: () { }\n    { g(); }\n    g();\n}\n", &errors);
     CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n");
     CHECK_STR(dump, "(proc f (params) (block (call g) (block (call g)) (call g)))\n(proc h (params) (block))\n");
@@ -7956,6 +7967,22 @@ TEST(a_declaration_in_column_1_inside_a_body) {
                       "10:10: expected '::', found '('\n");
     CHECK_STR(dump, "(proc f (params) (block (error) (if (name b) (block (call k)))))\n(const N (int 4))\n"
                     "(proc g (params) (block))\n(broken)\n(proc m (params) (block))\n");
+    // In an #if's branch too, where one after a body that isn't indented is
+    // read in the branch, and one after an indented one after the #if.
+    dump = parse_src(&a,
+                     "#if A {\n    f :: () {\n        if a { }\n        else\n        if b {\ng :: () { }\n"
+                     "        } else 5;\n    }\n}\nm :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, "6:1: expected '}', found identifier 'g'\n7:16: expected '{', found integer literal\n");
+    CHECK_STR(dump, "(broken)\n(proc m (params) (block))\n");
+    dump = parse_src(&a,
+                     "#if A {\n    f :: () {\n        k();\ng :: () { }\n        k();\n    }\n"
+                     "f2 :: () {\n    k();\nh :: () { }\n    k();\n}\n}\nm :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, "4:1: expected '}', found identifier 'g'\n9:1: expected '}', found identifier 'h'\n");
+    CHECK_STR(dump, "(#if (name A) (block (proc f (params) (block (call k) (call k))) "
+                    "(proc f2 (params) (block (call k) (call k))) (proc h (params) (block))))\n"
+                    "(proc g (params) (block))\n(proc m (params) (block))\n");
     // Those of a later body or type are then its own again.
     dump = parse_src(&a,
                      "f :: () {\n    if a {\n        k();\n    }\n    else\n    if b {\n        k();\ng :: () { }\n"

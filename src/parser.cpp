@@ -3688,11 +3688,12 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
     s64 outer = 0;          // the braces it opened before `failed`
     bool else_arm = false;  // an else came after a branch, and its block's '{' not yet
     s64 else_brace = -1;    // that '{', when that header goes on over lines (wrapped_header_brace)
-    s64 pasted = p->pasted.count;  // the next of what was pasted into its blocks (p->pasted)
-    while (!p->reading_pasted && pasted > 0 && p->pasted[pasted - 1].from > start) pasted--;
+    // What was pasted into a block of it, if anything, was set aside last: a
+    // body is closed only with nothing more pasted into it (closed_from).
+    Pasted pasted = p->pasted.count ? p->pasted[p->pasted.count - 1] : Pasted{-1, -1};
     s64 i = start;
     for (;; i++) {
-        if (pasted < p->pasted.count && i == p->pasted[pasted].from) i = p->pasted[pasted++].end;
+        if (i == pasted.from) i = pasted.end;
         Token *t = &p->tokens[i];
         if (missing && i == failed) open = {1, 0, 0, 0};  // the '{' it lacks
         if (i == failed) outer = open.braces;
@@ -3987,7 +3988,7 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case, s32 close) {
     }
     s64 names = start;
     while (p->tokens[names].kind == TOKEN_IDENT && p->tokens[names + 1].kind == TOKEN_COMMA) names += 2;
-    if (words < 0 && p->tokens[names].kind == TOKEN_IDENT && failed > names && lacks_colons(p, names + 1, failed)) {
+    if (p->tokens[names].kind == TOKEN_IDENT && failed > names && lacks_colons(p, names + 1, failed)) {
         for (s64 i = start; i <= names; i += 2) add_declared(p, error, &p->tokens[i]);
     }
     declare_names(p, error, start, end, missing);
@@ -6334,19 +6335,14 @@ static bool variable_follows(Parser *p, s64 open) {
 // a product, `a * b`, looks so too, and no statement or declaration is one.
 static s64 after_words(Parser *p, s64 start) {
     s64 words = 0;
-    bool named = false;
     s64 i = start;
     for (; i == start || !begins_line(p, i); i++) {
         Token_Kind kind = p->tokens[i].kind;
         bool keyword = kind == TOKEN_STRUCT || kind == TOKEN_UNION || kind == TOKEN_ENUM || kind == TOKEN_ENUM_FLAGS;
-        if (kind == TOKEN_IDENT || keyword) {
-            words++;
-            named |= kind == TOKEN_IDENT;
-        } else if (i == start || (kind == TOKEN_COMMA ? words < 2 : kind != TOKEN_STAR)) {
-            break;
-        }
+        if (kind == TOKEN_IDENT || keyword) words++;
+        else if (i == start || (kind == TOKEN_COMMA ? words < 2 : kind != TOKEN_STAR)) break;
     }
-    return named && words > 1 ? i : -1;
+    return words > 1 ? i : -1;
 }
 
 // Whether the '(' at token `open`, after a name, and its ')' on the same line
@@ -6532,7 +6528,6 @@ static s64 after_pasted(Parser *p, s64 from) {
         p->next = next;
         p->scanned = i;
         if (!declares) break;
-        open.count = 0;
         i = after_declaration(p, i, braced, &open);
     }
     array_free(&open);
@@ -6551,12 +6546,6 @@ static s64 closed_from(Parser *p, s64 start, s64 from, s64 open) {
         if (t->kind == TOKEN_LBRACE) open++;
         if (t->kind == TOKEN_RBRACE && --open == 0) return t->pos.col == line_column(p, start) ? i : -1;
     }
-}
-
-// Whether the recovery went back to the declarations last set aside
-// (p->pasted), or before them.
-static bool went_back(Parser *p) {
-    return p->pasted.count > 0 && p->next < p->pasted[p->pasted.count - 1].end;
 }
 
 // Whether the next token begins declarations in column 1 pasted into a body
@@ -6589,20 +6578,19 @@ static bool pasted_in_body(Parser *p) {
 // to come are too few for it, the anonymous members open in it and the #ifs'
 // branches around it (closes_to_come), or closed_from finds none after what
 // was pasted there (after_pasted), which ends at *pasted_end, with what
-// follows on its last line, a global too; or in a type itself pasted. When
-// it isn't known where that ends, only the first is taken as pasted, and read
-// to its end wherever that is, as the rest of the type isn't read. -1 too
-// when a declaration that isn't a field or a member is between them, indented
-// or on that line: IDENT '::', but for an enum's member with its value, an
-// operator's, or an #if, which may hold some. Passed over, its errors would be
-// hidden and its uses unknown.
+// follows on its last line, a global too. When it isn't known where that
+// ends, only the first is taken as pasted, and read to its end wherever that
+// is, as the rest of the type isn't read. -1 too when a declaration that isn't
+// a field or a member is between them, indented or on that line: IDENT '::',
+// but for an enum's member with its value, an operator's, or an #if, which may
+// hold some. Passed over, its errors would be hidden and its uses unknown.
 static s64 closed_type_end(Parser *p, s64 start, s64 *pasted_end) {
     s64 open = 0;  // its own brace and its anonymous members'
     for (s64 i = start; i < p->next; i++) {
         if (p->tokens[i].kind == TOKEN_LBRACE) open++;
         if (p->tokens[i].kind == TOKEN_RBRACE) open--;
     }
-    if (p->reading_pasted || closes_to_come(p) < p->branches + open) return -1;
+    if (closes_to_come(p) < p->branches + open) return -1;
     s64 after = after_pasted(p, p->next);
     if (after < 0) after = p->next + 1;  // the first alone
     s64 end = after > p->next ? closed_from(p, start, after, open) : -1;
@@ -6635,9 +6623,9 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
     s64 start = p->next;
     s64 held = p->pasted.count;  // those of declarations before this one in its branch
     read_top_level_declaration(p, into);
-    // When what some were pasted into failed after them, and the recovery went
-    // back to them, the body ends there after all: the top level goes on there.
-    while (p->pasted.count > held && went_back(p)) array_pop(&p->pasted);
+    // When the recovery went back to before some, and the body then ended at
+    // them, the top level goes on there.
+    while (p->pasted.count > held && p->pasted[p->pasted.count - 1].from >= p->next) array_pop(&p->pasted);
     if (p->pasted.count == held || (p->branches > 0 && line_column(p, start) > 1)) return;
     s64 next = p->next;
     p->reading_pasted = true;
