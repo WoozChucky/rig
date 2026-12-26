@@ -6646,8 +6646,9 @@ bool check_in_a_branch(Checker *c, String name, Position at) {
 // The branches taken were picked on a meaning the name doesn't have, so
 // this isn't the program that was written, and nothing found wrong in it
 // from here on is said (Checker.kept_messages), nor any of its code run. A
-// name whose new declaration is in the import's own scope was declared
-// twice there, and a broken one had a syntax error: said already, both.
+// name whose new declaration is in the import's own scope, or that now has
+// none, was declared twice there, and a broken one had a syntax error: said
+// already, both.
 static void check_decided_names(Checker *c) {
     Array<Decided_Name> *names = &c->file->decided_names;
     Table<bool> said = {};  // the imports' declarations something was said of, by their addresses
