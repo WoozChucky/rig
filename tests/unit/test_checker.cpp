@@ -21165,6 +21165,9 @@ TEST(a_condition_and_a_named_import) {
                        "}\n#scope_module\n#if true { HID :: true; }\nOWN :: true;\n");
     write_scope_module(&a, dir, "sound", "module.rig", "C :: #import \"config\";\n");
     write_scope_module(&a, dir, "loud", "module.rig", "#if true { C :: #import \"config\"; }\n");
+    write_scope_module(&a, dir, "taken", "module.rig", "#if true { #load \"part.rig\"; }\n");
+    write_scope_module(&a, dir, "taken", "part.rig", "GIVEN :: true;\n");
+    write_scope_module(&a, dir, "user", "module.rig", "C :: #import \"taken\";\n#if C.GIVEN { }\n");
     const char *const programs[][2] = {
         {"#if true { #import \"sound\"; }\n#if C.OWN { }", "main.rig:2:5: unknown identifier 'C'\n"},
         {"#import \"sound\";\n#if C.OWN { }", "main.rig:2:5: unknown identifier 'C'\n"},
@@ -21175,6 +21178,10 @@ TEST(a_condition_and_a_named_import) {
          "main.rig:2:15: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"},
         {"C :: #import \"config\";\n#if size_of(C.Box(int)) == 8 { }",
          "main.rig:2:15: 'Box' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        // From a file that a branch of the module, taken already, loads.
+        {"#import \"taken\";\n#import \"user\";",
+         "modules/user/module.rig:2:7: 'GIVEN' is loaded by a #load in a top-level #if, so it can't decide another "
+         "top-level #if\n"},
         {"C :: #import \"config\";\n#if C.HID { }", "main.rig:2:7: 'HID' isn't one of config's public names\n"},
         {"C :: #import \"config\";\n#if C.J { }", "main.rig:2:7: 'J' isn't one of config's public names\n"},
         {"C :: #import \"config\";\n#if C.OWN { }",
