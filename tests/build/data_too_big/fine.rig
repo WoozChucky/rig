@@ -1,0 +1,12 @@
+// A gigabyte of zeros is fine, and takes no room in the file.
+puts :: (s: *u8) -> s32 #foreign libc;
+
+table: [1000000000]u8;
+after: int;
+
+main :: () {
+    last := table.count - 1;
+    table[last] = 7;
+    after = 5;
+    if table[0] == 0 && table[last] == 7 && after == 5 { puts("fine"); }
+}

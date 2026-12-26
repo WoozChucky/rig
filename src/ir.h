@@ -459,12 +459,15 @@ struct Ir_Global {
     Type *rig_type;         // a Rig global's type, for a debugger; null for what the compiler
                             // makes (str.N, string.N, array.N, const.N, type_info.N), which the
                             // source doesn't name
-    Position pos;           // a Rig global's declaration: its name
+    Position pos;           // a Rig global's declaration: its name; a constant's, a #run's or an array
+                            // literal's (const.N, array.N), where that is; line 0: none
     String source_name;     // a Rig global's name in the source, which a debugger shows ("count"),
                             // `name` being its symbol (m.count, count$2: spec 10.7); empty for what
                             // the compiler makes
     String debug_scope;     // a Rig global's namespace for a debugger: its module's name; empty for
                             // the program's and Preload's, and for what the compiler makes (spec 10.7)
+    bool is_removed;        // the optimiser removed it, so the program doesn't have it: set by
+                            // llvm_emit_object, for llvm_say_too_big
 };
 
 // How a parameter or result narrower than 32 bits widens, by its Rig type's
@@ -661,6 +664,11 @@ struct Ir_Proc {
     String debug_scope;        // the namespace a debugger names it in (spec 10.7): its module's name,
                                // so cdb's json::skip_spaces and the interpreter's frames' Basic::assert;
                                // empty for the program's and Preload's, and the compiler's own
+    // For an error the backend finds in it (llvm_backend.cpp's
+    // say_frame_too_big); both empty for one the compiler makes.
+    String message_name;       // its name in messages (Ast_Proc.name): main, an instance's max, an
+                               // operator's operator+(Vec2, Vec2)
+    String context;            // an instance's chain (Ast_Instance.context); empty for any other
 };
 
 // A C library a foreign procedure names (#foreign raylib, spec 7.6), as

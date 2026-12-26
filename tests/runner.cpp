@@ -119,7 +119,9 @@
 // (link_order_test), twice, the libraries in either order; rig build of a
 // program whose #run calls a --link file's function, which the interpreter
 // can't find (link_not_at_compile_time_test); rig test of a program whose
-// test calls a --link file's function (link_for_rig_test_test); on
+// test calls a --link file's function (link_for_rig_test_test); rig build
+// of a program given C whose variables are too large for the system, an
+// error with no place, the linker's on Linux (link_too_big_test); on
 // Windows, rig build of a program given C compiled hosted against the
 // Windows SDK's headers, not as a NAME.c is (sdk_compile_command), which
 // defines the functions of the printf family it calls and the options
@@ -792,16 +794,16 @@
 // say, exit 0; one of tests/errors exit 1 and print its NAME.err, unless it
 // has a NAME.check.err: what rig check prints instead, for a program whose
 // errors only rig build finds (a top-level #run that fails, which checking
-// never runs, or a #compiler call, which only lowering finds). An empty one
-// means exit 0 with nothing on stderr. Then rig lsp-check on each of those
-// programs too, from the repository's root as rig check runs, so its
-// messages name the files as rig check's do: trusted, its index's
-// diagnostics, each shown as rig check's first line of a message, PATH:L:C:
-// error: MESSAGE, must be the head lines of what rig check prints (none for
-// tests/run), its stderr empty, and rig lsp must read its index as one;
-// or, for a program whose #run calls exit(), which gives no index, its
-// exit status and stderr rig check's
-// (lsp_index_error_test, lsp_index_run_test). Untrusted, of those that
+// never runs, a #compiler call, which only lowering finds, or a stack frame
+// too large, which LLVM finds as it makes the code). An empty one means exit
+// 0 with nothing on stderr. Then rig lsp-check on each of those programs
+// too, from the repository's root as rig check runs, so its messages name
+// the files as rig check's do: trusted, its index's diagnostics, each shown
+// as rig check's first line of a message, PATH:L:C: error: MESSAGE, must be
+// the head lines of what rig check prints (none for tests/run), its stderr
+// empty, and rig lsp must read its index as one; or, for a program whose
+// #run calls exit(), which gives no index, its exit status and stderr rig
+// check's (lsp_index_error_test, lsp_index_run_test). Untrusted, of those that
 // answered trusted, its diagnostics must be among the trusted ones: a check
 // that runs no compile-time code says nothing the program doesn't have
 // (lsp_index_untrusted_test). Trusted or not, like rig check, it writes
@@ -2071,12 +2073,12 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 }
 
 // `text` written to .build/tests/c-link/NAME, for link_order_test,
-// link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
-// gs_program, gs_init_test, gs_own_parts_test, plain_directories_test,
-// tls_callbacks_test, initialisers_test, initialiser_ends_test,
-// wide_specifiers_test, c_stack_cookie_test, c_libraries_test,
-// c_stack_overflow_test, library_exit_test and c_calls_rig_test: its path,
-// or {} with *why set.
+// link_not_at_compile_time_test, link_for_rig_test_test, link_too_big_test,
+// sdk_stdio_test, gs_program, gs_init_test, gs_own_parts_test,
+// plain_directories_test, tls_callbacks_test, initialisers_test,
+// initialiser_ends_test, wide_specifiers_test, c_stack_cookie_test,
+// c_libraries_test, c_stack_overflow_test, library_exit_test and
+// c_calls_rig_test: its path, or {} with *why set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -2395,6 +2397,59 @@ static String initialisers_test(Arena *a, String rig) {
                                      "exit handler\n"
                                      "destructor two\n"
                                      "destructor one\n"));
+}
+
+// rig build, in .build/tests/c-link, of a program given C whose variables,
+// of zeros, which take no room in a file, are too large for the system (spec
+// 9.4), as only the link tells. No place in the source is at fault, so rig
+// says so with none, or, on Linux, leaves it to the linker, which names the
+// object. It exits with 1 and leaves no executable. {} when it does,
+// otherwise why not.
+static String link_too_big_test(Arena *a, String rig) {
+    String why = {};
+    String c = c_link_file(a, "too_big.c",
+                           "static char huge[3000000000], after;\n"
+                           "int rig_test_huge(int i) { huge[i] = 1; after += huge[i / 2]; return after; }\n",
+                           &why);
+    c_link_file(a, "too_big.rig",
+                "rig_test_huge :: (i: s32) -> s32 #foreign libc;\n"
+                "main :: () { rig_test_huge(1); }\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, c, &clang);
+    if (why.count) return why;
+    why = c_build_step(a, "clang", c_compile_command(a, clang, c, "", false, str(".build/tests/c-link/too_big.obj")));
+    if (why.count) return why;
+    String program = string_printf(a, ".build/tests/c-link/too_big%s", EXE);
+    remove(string_cstr(a, program));  // an earlier run's, had it been left
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str("too_big.rig"));
+    array_add(&argv, str("--quiet"));
+    array_add(&argv, str("--link"));
+    array_add(&argv, str("too_big.obj"));
+    Process_Result ran = {};
+    bool started = run(a, argv, str(".build/tests/c-link"), &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String err = normalise_newlines(a, ran.err);
+    if (HOST_IS_WINDOWS || HOST_IS_MACOS) {
+        String expected = str(HOST_IS_WINDOWS ? "rig: error: the program and its variables take more than 1996488704 "
+                                                "bytes, the most Windows runs\n"
+                                              : "rig: error: the program and its variables take more than 2013265920 "
+                                                "bytes, the most macOS runs\n");
+        if (!string_eq(err, expected)) return first_difference(a, "stderr", expected, err);
+    } else if (find_from(err, 0, str("out of range: ")) < 0 || !ends_with(err, "\nrig: error: linking failed\n")) {
+        return with_stderr(a, str("expected the linker's \"out of range\", then \"linking failed\""), err);
+    }
+    if (ran.exit_code != 1 || ran.out.count) {
+        return string_printf(a, "exit code " STR_FMT " and %lld bytes on stdout, expected 1 and none",
+                             STR_ARG(exit_code_text(a, ran.exit_code)), (long long)ran.out.count);
+    }
+    if (os_file_exists(program)) return string_printf(a, "rig build left " STR_FMT, STR_ARG(program));
+    return {};
 }
 
 #ifdef _WIN32
@@ -6408,8 +6463,8 @@ static String run_output_order_test(Arena *a, String rig, bool exits) {
 
 // rig build where .build/ is a file, so rig can't create the directory, or
 // where the object file's name is a directory, so it can't write it: rig
-// must say which path, exit with 1, and print nothing on stdout, no report
-// of the phases it did finish.
+// must say which path, once, exit with 1, and print nothing on stdout, no
+// report of the phases it did finish.
 static String unwritable_test(Arena *a, String rig, bool object_blocked) {
     String dir = object_blocked ? str(".build/tests/object-is-a-directory") : str(".build/tests/build-is-a-file");
     os_make_directory(dir);
@@ -6437,6 +6492,9 @@ static String unwritable_test(Arena *a, String rig, bool object_blocked) {
     }
     if (!starts_with(built.err, expected)) {
         return string_printf(a, "stderr: expected \"%s...\", got \"" STR_FMT "\"", expected, STR_ARG(built.err));
+    }
+    if (find_from(built.err, (s64)strlen(expected), str("cannot write")) >= 0) {
+        return string_printf(a, "stderr says \"cannot write\" twice: \"" STR_FMT "\"", STR_ARG(built.err));
     }
     if (built.out.count) return first_difference(a, "rig build's stdout", {}, built.out);
     return {};
@@ -10073,10 +10131,11 @@ static String check_both_ways(Arena *a, String rig, const Program_Dir *place, St
 
 // A program of tests/errors (or a project's errors/): exit 1 and its .err,
 // as rig build gives. But one whose errors only rig build finds (a
-// top-level #run that fails, which rig check never runs, or a #compiler
-// call, which only lowering finds) has a NAME.check.err, what rig check
-// gives instead: exit 0 when it's empty, 1 otherwise, and it on stderr (its
-// @NO_SUCH_FILE@ replaced too).
+// top-level #run that fails, which rig check never runs, a #compiler call,
+// which only lowering finds, or a stack frame too large, which LLVM finds
+// as it makes the code) has a NAME.check.err, what rig check gives instead:
+// exit 0 when it's empty, 1 otherwise, and it on stderr (its @NO_SUCH_FILE@
+// replaced too).
 static String check_error_test(Arena *a, String rig, const Program_Dir *place, String name) {
     String expected = {};
     if (os_read_file(a, program_file(a, place, name, ".check.err"), &expected)) {
@@ -18685,6 +18744,8 @@ int main(int argc, char **argv) {
              [](Job *job, Arena *a) { job_report(job, link_for_rig_test_test(a, runner_rig)); });
     add_test(&list, "a C object's constructors run before main, and its destructors after the exit handlers", "one-off",
              [](Job *job, Arena *a) { job_report(job, initialisers_test(a, runner_rig)); });
+    add_test(&list, "a C object's variables too large for the system are an error, with no executable", "one-off",
+             [](Job *job, Arena *a) { job_report(job, link_too_big_test(a, runner_rig)); });
 #ifdef _WIN32
     add_test(&list, "a C object built with the Windows SDK's headers shares printf and its options with the program",
              "one-off", [](Job *job, Arena *a) { job_report(job, sdk_stdio_test(a, runner_rig, false)); });
