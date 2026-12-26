@@ -5800,18 +5800,19 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
         all_checked = all_checked && declared[i]->resolve == RESOLVE_DONE;
     }
     if (!all_checked) list_same_operands(c, declared, false, &lists, &untold);
-    for (s64 i = 0; i < lists.count; i++) {
+    // Each beside those before it, an untold one beside all of them, and each
+    // before the next: comparing two generic ones works out their structs'
+    // parameters' types, which may tell a later one's operands.
+    for (s64 i = 0, u = 0; i < lists.count; i++) {
+        bool alone = u < untold.count && untold[u] == i;
+        for (s64 k = 0; k < (alone ? i : u); k++) {
+            s64 j = alone ? k : untold[k];
+            if (may_be_declared_twice(c, declared[j], declared[i])) needed[i] = needed[j] = true;
+        }
         for (s64 j = lists[i].first; j < i; j = lists[j].next) {
-            if (!may_be_declared_twice(c, declared[j], declared[i])) continue;
-            needed[i] = needed[j] = true;
+            if (may_be_declared_twice(c, declared[j], declared[i])) needed[i] = needed[j] = true;
         }
-    }
-    for (s64 u = 0; u < untold.count; u++) {
-        s64 i = untold[u];
-        for (s64 j = 0; j < declared.count; j++) {
-            if (j == i || !may_be_declared_twice(c, declared[j < i ? j : i], declared[j < i ? i : j])) continue;
-            needed[i] = needed[j] = true;
-        }
+        if (alone) u++;
     }
     for (s64 i = 0; i < declared.count; i++) {
         if (needed[i]) check_operator_params(c, declared[i]);

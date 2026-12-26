@@ -20540,18 +20540,19 @@ TEST(operator_symbols_are_told_apart_among_many) {
                               "operator - :: (a: *[]int, b: S) -> int { return 3; }\n"
                               "operator + :: (a: Box($T), b: S) -> int { return 4; }\n"
                               "operator + :: (a: [][]int, b: S) -> int { return 5; }\n"
+                              "operator + :: (a: ***int, b: S) -> int { return 6; }\n"
                               "main :: () { x: Box(*[]int); y: Box([]*int); s: S; i := x + s; j := y + s; }\n");
     CHECK_STR(messages(&a, &c.list->diag), "");
     const char *symbols[] = {"operator$add$$$$int$S", "operator$add$$$$int$S$2", "operator$sub$$$$int$S",
-                             "operator$add$Box$$T$$S", "operator$add$$$$$int$S"};
+                             "operator$add$Box$$T$$S", "operator$add$$$$$int$S", "operator$add$$$$int$S$3"};
     s64 found = 0;
     for (s64 i = 0; i < c.file->procs.count; i++) {
         Ast_Proc *proc = c.file->procs[i];
         if (proc->op == TOKEN_EOF) continue;
-        if (found < 5) CHECK_STR(proc->symbol, symbols[found]);
+        if (found < 6) CHECK_STR(proc->symbol, symbols[found]);
         found++;
     }
-    CHECK_EQ(found, 5);
+    CHECK_EQ(found, 6);
     CHECK_EQ(c.file->instances.count, 2);
     if (c.file->instances.count == 2) {
         CHECK_STR(c.file->instances[0]->symbol, "operator$add$Box$$$$int$$S");
@@ -21616,6 +21617,7 @@ TEST(operators_compared_early_look_up_no_more) {
         {vec_a, x, own, "'X' is both", 10, 25, false},
         {own, x_a, "", "'X' is both", 10, 25, false},
         {x, own, array, "'X' is both", 9, 25, false},
+        {own, "operator - :: (a: X) -> int { return 1; }\n", "", "'X' is both", 10, 19, false},
     };
     for (auto &k : cases) {
         String text = string_printf(&a, "%s%s%s%s", start, k.first, k.second, k.third);
@@ -21673,6 +21675,22 @@ TEST(operators_compared_early_look_up_no_more) {
                                      "operator - :: (a: B, b: B) -> int { return 1; }\n"
                                      "main :: () { }\n"),
               "7:1: 'operator-(B, B)' is already declared at test.rig:6:1\n");
+
+    // Each is compared with those before it in the declarations' order, which
+    // may tell a later one: Gen's own parameter works K out, so the last but
+    // one isn't the first's type, and S, whose size reads G, isn't laid out.
+    write_scope_module(&a, dir, "m", "module.rig", "Color :: enum { R; G; }\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "J :: #import \"m\";\nA :: struct { v: int; }\nD :: enum { P; Q; }\n"
+                           "S :: struct { v: [G]int; }\nK :: J.Color;\nGen :: struct (T: Type, N: K) { v: T; }\n"
+                           "G :: #run f();\nf :: () -> int { a: A; return a - a; }\n"
+                           "operator - :: (a: K, b: S) -> int { return 1; }\n"
+                           "operator - :: (a: Gen($T, $N), b: A) -> int { return 1; }\n"
+                           "operator - :: (a: Gen($T, $N), b: D) -> int { return 1; }\n"
+                           "operator - :: (a: D, b: S) -> int { return 1; }\n"
+                           "operator - :: (a: A, b: A) -> int { return 1; }\n"
+                           "main :: () { }\n"),
+              "");
     arena_free(&a);
 }
 
