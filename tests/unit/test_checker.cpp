@@ -16182,9 +16182,6 @@ TEST(an_alias_of_no_type_is_one_mistake) {
         // A use in a constant's value is that constant's own mistake, said
         // there or not.
         {"NT :: 5;\nT :: NT;\ng: T;\nX :: cast(T) 1;\nh: X;\nmain :: () { }\n", "3:4: 'T' is not a type\n"},
-        // A decider met S's use first, before f's.
-        {"T :: NT;\nf :: (a: T) { }\n#if size_of(S) > 4 { }\nS :: struct { a: T; }\nNT :: 5;\nmain :: () { }\n",
-         "2:10: 'T' is not a type\n"},
         // An alias of a constant whose own mistake was said repeats it, used
         // before it's worked out or after.
         {"g: U;\nU :: T;\nT :: v;\nv := 5;\nmain :: () { x: U; }\n",
@@ -16207,6 +16204,17 @@ TEST(an_alias_of_no_type_is_one_mistake) {
          "3:4: 'T' is not a type\n4:10: '+' needs numbers, not 'string'\n"},
     };
     for (const Case &k : cases) CHECK_STR(check_source(&a, k.text), k.message);
+    // A top-level #if's decider met S's use first and said it: check() says
+    // f's, which comes sooner in the file, withdraws the decider's, and
+    // returns false, having said an error of its own.
+    Token_List *list = src("T :: NT;\nf :: (a: T) { }\n#if size_of(S) > 4 { }\nS :: struct { a: T; }\nNT :: 5;\n"
+                           "main :: () { }\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    decide_all(file, &a, &list->diag);
+    CHECK(!check(file, &a, &list->diag));
+    diag_sort(&list->diag);
+    CHECK_STR(messages(&a, &list->diag), "2:10: 'T' is not a type\n");
+    token_list_free(list);
     arena_free(&a);
 }
 
