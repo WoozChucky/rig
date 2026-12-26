@@ -20470,6 +20470,13 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
                            "#import \"twice\";\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { one :: 1; }\n"
                            "main :: () { }\n"),
               "modules/twice/module.rig:2:1: 'Byte' is already declared at DIR/modules/twice/module.rig:1:12\n");
+    // What a condition said itself stays: X's own mistake, which it would
+    // only repeat, isn't said here.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nX :: 1 + \"a\";\n#if size_of(X) == 2 { one :: 1; }\n"
+                           "#if size_of(Byte) == 1 { Byte :: u16; }\nmain :: () { }\n"),
+              "main.rig:3:13: 'X' is not a type\n"
+              "main.rig:4:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
     arena_free(&a);
 }
 

@@ -6687,9 +6687,10 @@ static bool inside_declaration(Position at, Ast_Const *k) {
 // is never withdrawn, so k's answer doesn't wait on it, nor is it k's own
 // note, k having none. A note of a constant with no type, k's or another's,
 // isn't k's mistake. note_of[m] is the constant message m is a note of,
-// null for any other message.
-static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, Ast_Const *k, String instance) {
-    for (s64 m = 0; m < d->messages.count; m++) {
+// null for any other message. Only the first `kept` messages count: the
+// rest are withdrawn, and a note doesn't repeat what isn't said.
+static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, s64 kept, Ast_Const *k, String instance) {
+    for (s64 m = 0; m < kept; m++) {
         Diagnostic *said = &d->messages[m];
         bool same_instance = !said->context.count || string_eq(said->context, instance);
         bool a_mistake = !note_of[m] || note_of[m]->type;
@@ -6733,9 +6734,10 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     Array<bool> withdraw = {};
     array_reserve(&note_of, d->messages.count);
     array_reserve(&withdraw, d->messages.count);
+    s64 kept = c->kept_messages ? c->kept_messages : d->messages.count;
     for (s64 m = 0; m < d->messages.count; m++) {
         array_add(&note_of, nullptr);
-        array_add(&withdraw, c->kept_messages && m >= c->kept_messages);
+        array_add(&withdraw, m >= kept);
     }
     for (s64 i = 0; i < notes->count; i++) note_of[(*notes)[i].message] = (*notes)[i].constant;
     // Each constant's answer, by its address and the chain of the instance
@@ -6758,7 +6760,7 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
         for (s64 b = 0; b < address.count; b++) array_add(&key, address.data[b]);
         for (s64 b = 0; b < instance.count; b++) array_add(&key, instance.data[b]);
         bool *known = table_get(&own_mistake, {key.data, key.count});
-        bool own = known ? *known : holds_own_mistake(d, note_of, constant, instance);
+        bool own = known ? *known : holds_own_mistake(d, note_of, kept, constant, instance);
         if (!known) table_put(&own_mistake, string_copy(&keys, {key.data, key.count}), own);
         if (own) withdraw[message] = true;
     }
