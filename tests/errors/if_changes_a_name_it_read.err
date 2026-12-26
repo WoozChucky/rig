@@ -1,0 +1,6 @@
+tests/errors/if_changes_a_name_it_read.rig:8:23: error: 'File_Mode' is declared in a top-level #if, so it can't decide another top-level #if
+    Log :: struct { mode: File_Mode; count: int; }
+                          ^
+tests/errors/if_changes_a_name_it_read.rig:10:17: error: 'PI' is declared in a top-level #if, so it can't decide another top-level #if
+    #if SIZE > 0 && PI > 3 { File_Mode :: u8; } else { never :: () {} }
+                    ^

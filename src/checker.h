@@ -906,6 +906,15 @@
 //   (Ast_File.lost_a_file), so no name anywhere is unknown, nor main
 //   missing. check() itself decides no top-level #if: one the loader didn't
 //   decide (a tree from parse()) is as if no branch were taken.
+// - A name a condition reached that an import had may mean something else
+//   once the branches are taken: one declares it, which hides the import's,
+//   or imports a second module that has it (issue #436). check() looks each
+//   up again before anything else (checker.cpp's check_decided_names), and
+//   one that changed is told what it would have been had no import had it,
+//   "'Byte' is declared in a top-level #if, so it can't decide another
+//   top-level #if", or "'Byte' is both m's (at ...) and n's (at ...); ...",
+//   at the first use a condition reached. That is then all check() says,
+//   and it runs no code: the branches were picked on another meaning.
 //
 // Type information and Any (issue #153, spec 3.16, 5.19).
 // - type_info(T) is the address of T's description, a *Type_Info: Preload
