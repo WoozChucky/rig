@@ -890,7 +890,7 @@ static void look_in_imports(Checker *c, Array<s32> *imports, String name, Import
 }
 
 // What `name` at `at` means, the imports having it (`found`, its first set):
-// that one, or neither of two, said unless quiet.
+// that one; of two, neither, which is said, or the first when quiet.
 static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet, Imported_Name *found) {
     if (found->second && !quiet) {
         say_ambiguous(c, name, at, found->first, found->second);
