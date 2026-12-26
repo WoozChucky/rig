@@ -1409,7 +1409,8 @@ bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
     // made, since it may send one before this thread runs again. A thread
     // starts with its creator's mask, so the new one first puts back the
     // caller's (thread_start). (sigfillset leaves out the two signals glibc
-    // keeps for itself, which setuid sends every thread and waits for.)
+    // keeps for itself, one of which setuid sends every thread and waits
+    // for.)
     sigset_t all;
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, &start.mask);
