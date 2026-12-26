@@ -90,9 +90,9 @@ struct Type {
     s64 count;       // TYPE_ARRAY: N
     Type *view;      // the type []this, once asked for
     Type *resizable;  // the type [..]this, once asked for
-    Type *arrays;    // the array types of this element asked for so far ([N]this), linked
-                     // through next_array: each N made once
-    Type *next_array;
+    Type *arrays;    // the array types of this element asked for so far ([N]this), each N made
+                     // once: a hash tree (base.h) by N, linked through next_array
+    Type *next_array[2];
     Type **params;       // TYPE_PROC: the parameters' types, param_count of them, in order
     s64 param_count;
     Type **results;      // TYPE_PROC: the results' types, result_count of them, in order
@@ -100,9 +100,9 @@ struct Type {
     bool is_c_call;      // TYPE_PROC: #c_call, called as C calls (spec 7.6): a type of its own
     bool is_variadic;    // TYPE_PROC: its last parameter is a ..T, params[param_count - 1] its []T
                          // (spec 3.15): a type of its own, written "(int, ..int) -> int"
-    Type *procs;         // the procedure types this type anchors (type_proc_of), linked through
-                         // next_proc: each signature made once
-    Type *next_proc;
+    Type *procs;         // the procedure types this type anchors (type_proc_of), each signature made
+                         // once: a hash tree (base.h) by signature, linked through next_proc
+    Type *next_proc[2];
     Type *underlying;     // TYPE_ENUM: its integer type, whose size, alignment and sign it has; written
                           // as an alias, int until the checker looks it up (check.h's
                           // check_size_known)

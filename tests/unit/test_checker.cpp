@@ -3978,6 +3978,39 @@ TEST(an_instance_made_in_one_whose_binding_lost_its_type) {
     arena_free(&a);
 }
 
+TEST(built_types_are_found_again_among_many) {
+    // A type has one array type per count, and anchors one procedure type
+    // per signature, however many it has: each asked for again is the same.
+    Type *arrays[300], *procs[300];
+    for (s64 round = 0; round < 2; round++) {
+        for (s64 i = 0; i < 300; i++) {
+            Type *array = type_array_of(&type_bool, i);
+            Type *params[] = {&type_bool, array};
+            Type *proc = type_proc_of(params, 2, &array, 1, false, false);
+            if (round == 0) {
+                arrays[i] = array;
+                procs[i] = proc;
+            }
+            CHECK(array == arrays[i] && proc == procs[i]);
+            CHECK_EQ(array->count, i);
+            CHECK(proc->params[1] == array && proc->results[0] == array);
+        }
+    }
+    for (s64 i = 1; i < 300; i++) CHECK(arrays[i] != arrays[i - 1] && procs[i] != procs[i - 1]);
+    // The same parts, some of them parameters, some results, or marked:
+    // each is another.
+    Type *parts[] = {&type_bool, type_view_of(&type_bool)};
+    Type *apart[] = {
+        type_proc_of(parts, 2, nullptr, 0, false, false), type_proc_of(parts, 1, parts + 1, 1, false, false),
+        type_proc_of(nullptr, 0, parts, 2, false, false), type_proc_of(parts, 2, nullptr, 0, true, false),
+        type_proc_of(parts, 2, nullptr, 0, false, true),  type_proc_of(parts, 2, nullptr, 0, true, true),
+    };
+    for (s64 i = 0; i < 6; i++) {
+        for (s64 k = 0; k < i; k++) CHECK(apart[i] != apart[k]);
+    }
+    CHECK(apart[4] == type_proc_of(parts, 2, nullptr, 0, false, true));
+}
+
 TEST(array_count_rules) {
     // [N]T: N an integer known while compiling, from 0 up; the type at most
     // 2^40 bytes.
