@@ -121,7 +121,7 @@ void diag_error_v(Diagnostics *d, Position start, Position end, const char *fmt,
 // rig test and rig check print no ends.
 void diag_fill_ends(Diagnostics *d);
 
-// Withdraws the errors said before they were known to repeat another:
+// Withdraws errors said already, such as those found to repeat another:
 // withdrawn holds a flag for each of Diagnostics.messages, in its order,
 // set for each to withdraw. The others keep their order, and error_count
 // goes down one for each withdrawn.
