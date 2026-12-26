@@ -205,10 +205,9 @@ struct Checker {
                                  // conditions only, knowing the base's names alone, and refuses any
                                  // #run they reach (check_run) and any name a top-level #if's branch
                                  // declares (check_in_a_branch)
-    s64 base_files;              // a decider's: how many files were read when it was made, those outside
-                                 // every #if; a file numbered from here on was read by a branch's
-                                 // #load or #import, or by a file one of those read
     Branch_Names branch_names;   // a decider's: the names the branches declare (check_in_a_branch)
+    s64 kept_messages;           // how many messages, from the first, check()'s end keeps, when a name a
+                                 // decider read means something else now (check_decided_names); 0: all
     Type *type_info_type;        // Preload's Type_Info (spec 3.16): what type_info(T) points at; null
                                  // without Preload (checker.cpp's declare_top_level finds both)
     Type *any_type;              // Preload's Any (spec 3.16): what every value converts to; null
@@ -330,7 +329,8 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
 // nothing is said, and the first of the two is returned: whether the name
 // is declared at all (checker.cpp's visible). The top level an editor's
 // check kept (Ast_File.kept) is looked in quietly: it has no Diagnostics to
-// say anything in.
+// say anything in. What a decider finds among the imports' names is noted
+// (Ast_File.decided_names), for check() to look up again.
 Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet = false);
 
 // Into *out, every top-level declaration a use in file `file` sees, each

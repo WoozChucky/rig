@@ -900,7 +900,14 @@ Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
         say_ambiguous(c, name, at, first, second);
         return nullptr;
     }
-    if (first) return first;
+    if (first) {
+        // A branch may yet hide it or bring another (check_decided_names).
+        // Nothing found above can change so: a second declaration of a name
+        // in its own set is an error of its own (declare_top_level), as one
+        // of Preload's names is.
+        if (c->deciding && !quiet) array_add(&c->file->decided_names, {name, at, first});
+        return first;
+    }
     if (guess) return guess;
     // Preload's, which every scope sees.
     s32 preload = c->file->preload_scope;
@@ -6309,7 +6316,7 @@ Checker *check_decider_new(Ast_File *file, Arena *a, Diagnostics *d) {
     c->branch_names.procs = file->procs.count;
     c->branch_names.globals = file->globals.count;
     c->branch_names.loads = file->loads.count;
-    c->base_files = d->files.count;
+    file->base_files = d->files.count;
     Array<Ast *> declarations = ast_declarations(file);
     declare_top_level(c, declarations, false);
     array_free(&declarations);
@@ -6574,7 +6581,7 @@ static void index_branches(Checker *c) {
 
 // The #load or #import in a top-level #if's branch that brought file `file`
 // into the program: the load that read it, when that load is in one of the
-// files read before the decider was made (Checker.base_files), else the
+// files read before the decider was made (Ast_File.base_files), else the
 // one that brought in the file holding that load, and so on; null when
 // `file` is one of those files itself, its declarations written in a
 // branch. A file two loads read, a.rig and b.rig both loading c.rig, is
@@ -6584,16 +6591,30 @@ static void index_branches(Checker *c) {
 // that loads one that loads it back can't hold the walk.
 static Ast_Load *reached_through(Checker *c, s32 file) {
     Array<Ast_Load *> &loads = c->file->loads;
-    for (s64 steps = 0; file >= c->base_files && steps <= loads.count; steps++) {
+    for (s64 steps = 0; file >= c->file->base_files && steps <= loads.count; steps++) {
         Ast_Load *by = nullptr;
         for (s64 i = 0; i < loads.count && !by; i++) {
             if (loads[i]->file == file && loads[i]->pos.file != file) by = loads[i];
         }
         if (!by) return nullptr;
-        if (by->pos.file < c->base_files) return by;
+        if (by->pos.file < c->file->base_files) return by;
         file = by->pos.file;
     }
     return nullptr;
+}
+
+// Says that `name`, written at `at` where a top-level #if's condition reads
+// it, can't decide one: a branch declares it (spec 4.9). `joined` is its
+// declaration when that joined the top level, null when it's only written
+// in a branch. One that joined from a file a branch's #load or #import read
+// (reached_through) isn't written in the #if, so the message says how it
+// came, "'LEVEL' is imported by an #import in a top-level #if" or "is
+// loaded by a #load in a top-level #if"; the rule is the same.
+static void say_in_a_branch(Checker *c, String name, Position at, Ast *joined) {
+    Ast_Load *through = joined ? reached_through(c, joined->pos.file) : nullptr;
+    const char *how = !through ? "declared" : through->imports >= 0 ? "imported by an #import" : "loaded by a #load";
+    diag_error(c->diag, at, "'" STR_FMT "' is %s in a top-level #if, so it can't decide another top-level #if",
+               STR_ARG(name), how);
 }
 
 // The name's declarations are looked up in the index, brought up to date
@@ -6603,12 +6624,6 @@ static Ast_Load *reached_through(Checker *c, s32 file) {
 // (seen_from), so one it doesn't see is passed over for the next: a name
 // only another scope, or another file's #scope_file, declares is no name of
 // at's, and is unknown there.
-//
-// A declaration that joined the top level from a file a branch's #load or
-// #import read (reached_through) isn't written in the #if, so the message
-// says how it came, "'LEVEL' is imported by an #import in a top-level #if"
-// or "is loaded by a #load in a top-level #if"; the rule is the same (spec
-// 4.9).
 bool check_in_a_branch(Checker *c, String name, Position at) {
     index_branches(c);
     Branch_Names *n = &c->branch_names;
@@ -6621,15 +6636,48 @@ bool check_in_a_branch(Checker *c, String name, Position at) {
             if (found && place != BRANCH_NAME_WRITTEN) joined = n->declarations[i].decl;
         }
     }
-    Ast_Load *through = joined ? reached_through(c, joined->pos.file) : nullptr;
-    if (through) {
-        diag_error(c->diag, at, "'" STR_FMT "' is %s in a top-level #if, so it can't decide another top-level #if",
-                   STR_ARG(name), through->imports >= 0 ? "imported by an #import" : "loaded by a #load");
-    } else if (found) {
-        diag_error(c->diag, at, "'" STR_FMT "' is declared in a top-level #if, so it can't decide another top-level #if",
-                   STR_ARG(name));
-    }
+    if (found) say_in_a_branch(c, name, at, joined);
     return found;
+}
+
+// First in check(), once the whole program's names are declared: looks up
+// again, from the same places, the names a decider found among the imports'
+// (Ast_File.decided_names). A decider knows only what's outside every
+// top-level #if, so a branch taken may have declared a name an import had,
+// which hides the import's, or imported a second module that has it. The
+// #if, and the types and constants its condition reached, were then worked
+// out with one meaning, and the rest of the program would be with another
+// (issue #436). That is what check_in_a_branch says of a name found
+// nowhere outside the #ifs (say_in_a_branch), or, of two imports', what any
+// use of it is told (say_ambiguous), at the first use of the import's
+// declaration a condition reached, once however many reached it.
+//
+// The branches taken were picked on a meaning the name doesn't have, so
+// this isn't the program that was written, and nothing found wrong in it
+// from here on is said (Checker.kept_messages), nor any of its code run. A
+// name whose new declaration is in the import's own scope was declared
+// twice there, and a broken one had a syntax error: said already, both.
+static void check_decided_names(Checker *c) {
+    Array<Decided_Name> *names = &c->file->decided_names;
+    Table<bool> said = {};  // the imports' declarations something was said of, by their addresses
+    for (s64 i = 0; i < names->count; i++) {
+        Decided_Name *read = &(*names)[i];
+        if (table_get(&said, pointer_key((const void *const *)&read->decl))) continue;
+        Ast *now = check_top_level_name(c, read->name, read->at);
+        if (now == read->decl) continue;
+        if (now) {
+            if (check_scope_of(c, now->pos.file) == check_scope_of(c, read->decl->pos.file)) continue;
+            if (is_broken_entry(now)) continue;
+            say_in_a_branch(c, read->name, read->at, now);
+        } else if (!check_said_ambiguous(c, read->at)) {
+            continue;
+        }
+        table_put(&said, pointer_key((const void *const *)&read->decl), true);
+        c->kept_messages = c->diag->messages.count;
+        c->file->no_compile_time_code = true;
+    }
+    table_free(&said);
+    array_free(names);
 }
 
 // Whether `at` is inside constant k's declaration: k's file, from k->pos,
@@ -6696,7 +6744,7 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     array_reserve(&withdraw, d->messages.count);
     for (s64 m = 0; m < d->messages.count; m++) {
         array_add(&note_of, nullptr);
-        array_add(&withdraw, false);
+        array_add(&withdraw, c->kept_messages && m >= c->kept_messages);
     }
     for (s64 i = 0; i < notes->count; i++) note_of[(*notes)[i].message] = (*notes)[i].constant;
     // Each constant's answer, by its address and the chain of the instance
@@ -6721,7 +6769,7 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
         bool *known = table_get(&own_mistake, {key.data, key.count});
         bool own = known ? *known : holds_own_mistake(d, note_of, constant, instance);
         if (!known) table_put(&own_mistake, string_copy(&keys, {key.data, key.count}), own);
-        withdraw[message] = own;
+        if (own) withdraw[message] = true;
     }
     s64 withdrawn_before = 0;
     for (s64 m = 0; m < said_before; m++) {
@@ -6797,6 +6845,9 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // First every name (declare_top_level), saying what's wrong with them.
     Array<Ast *> declarations = ast_declarations(file);
     bool lost_a_name = declare_top_level(&c, declarations, true);
+    // Then whether the names that decided the top-level #ifs still mean what
+    // they did, before anything is worked out with them.
+    check_decided_names(&c);
     // Then the libraries (check_library), before anything can run: a #run
     // the pass below reaches may call a foreign procedure of one declared
     // after it, and needs its string checked and its written_base made.
