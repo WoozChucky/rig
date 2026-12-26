@@ -792,13 +792,14 @@
 // say, exit 0; one of tests/errors exit 1 and print its NAME.err, unless it
 // has a NAME.check.err: what rig check prints instead, for a program whose
 // errors only rig build finds (a top-level #run that fails, which checking
-// never runs, or a #compiler call, which only lowering finds). An empty one
-// means exit 0 with nothing on stderr. Then rig lsp-check on each of those
-// programs too, from the repository's root as rig check runs, so its
-// messages name the files as rig check's do: trusted, its index's
-// diagnostics, each shown as rig check's first line of a message, PATH:L:C:
-// error: MESSAGE, must be the head lines of what rig check prints (none for
-// tests/run), its stderr empty, and rig lsp must read its index as one;
+// never runs, a #compiler call, which only lowering finds, or a stack frame
+// too large, which LLVM finds as it makes the code). An empty one means exit
+// 0 with nothing on stderr. Then rig lsp-check on each of those programs
+// too, from the repository's root as rig check runs, so its messages name
+// the files as rig check's do: trusted, its index's diagnostics, each shown
+// as rig check's first line of a message, PATH:L:C: error: MESSAGE, must be
+// the head lines of what rig check prints (none for tests/run), its stderr
+// empty, and rig lsp must read its index as one;
 // or, for a program whose #run calls exit(), which gives no index, its
 // exit status and stderr rig check's
 // (lsp_index_error_test, lsp_index_run_test). Untrusted, of those that
@@ -10073,9 +10074,10 @@ static String check_both_ways(Arena *a, String rig, const Program_Dir *place, St
 
 // A program of tests/errors (or a project's errors/): exit 1 and its .err,
 // as rig build gives. But one whose errors only rig build finds (a
-// top-level #run that fails, which rig check never runs, or a #compiler
-// call, which only lowering finds) has a NAME.check.err, what rig check
-// gives instead: exit 0 when it's empty, 1 otherwise, and it on stderr (its
+// top-level #run that fails, which rig check never runs, a #compiler call,
+// which only lowering finds, or a stack frame too large, which LLVM finds
+// as it makes the code) has a NAME.check.err, what rig check gives instead:
+// exit 0 when it's empty, 1 otherwise, and it on stderr (its
 // @NO_SUCH_FILE@ replaced too).
 static String check_error_test(Arena *a, String rig, const Program_Dir *place, String name) {
     String expected = {};
