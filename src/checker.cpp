@@ -898,7 +898,7 @@ static bool within(Checker *c, Position at, Position start, Position end) {
 // Notes that a decider found `decl` for `name` at `at`, null for the
 // built-in type of that name, for check_decided_names to look up again.
 static void note_decided_name(Checker *c, String name, Position at, Ast *decl) {
-    array_add(&c->file->decided_names, {name, at, decl});
+    array_add(&c->file->decided_names, {name, at, decl, c->condition_name, -1});
 }
 
 // What `name` at `at` means, the imports having it (`found`, its first set):
@@ -919,6 +919,7 @@ static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet
 static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet);
 
 Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
+    if (c->condition && within(c, at, c->condition->start, c->condition->span_end)) c->condition_name = at;
     // The predeclared names, which no scope can take.
     Ast **found = table_get(&c->predeclared, name);
     if (found) return *found;
@@ -3280,6 +3281,52 @@ static bool check_if_condition(Checker *c, Ast *condition) {
     return true;
 }
 
+// The node at a position (Ast.pos), looked for in a tree.
+struct Node_At {
+    Position at;
+    Ast *found;
+};
+
+static void find_node_at(Ast *node, void *data) {
+    Node_At *place = (Node_At *)data;
+    Position at = node->pos;
+    if (at.file == place->at.file && at.line == place->at.line && at.col == place->at.col) place->found = node;
+    ast_each_child(node, find_node_at, data);
+}
+
+// After a decider's `condition` failed, with the errors from the `said`th
+// on: gives each name noted on the way, from the `noted`th on, the error
+// said of a value the name is part of (Decided_Name.message), which goes if
+// the name turns out to mean something else (check_decided_names). Any
+// other error of the condition is another mistake's. The error's value is
+// its range (Diagnostic.end), or, for one at an operator, a call's '(' or a
+// member's name, the range of the node there, in the condition or in the
+// declaration it reached; a name read through a constant or a type counts
+// where the condition names that too (Decided_Name.used).
+static void note_failed_condition(Checker *c, Ast *condition, s64 noted, s64 said) {
+    Array<Decided_Name> *names = &c->file->decided_names;
+    Array<Ast *> *globals = &c->file->globals;
+    for (s64 m = said; m < c->diag->messages.count && noted < names->count; m++) {
+        Position start = c->diag->messages[m].pos, end = c->diag->messages[m].end;
+        if (end.line == 0) {
+            Node_At place = {start, nullptr};
+            find_node_at(condition, &place);
+            for (s64 i = 0; i < globals->count && !place.found; i++) {
+                Ast *decl = (*globals)[i];
+                if (within(c, start, decl->start, decl->span_end)) find_node_at(decl, &place);
+            }
+            if (!place.found) continue;
+            start = place.found->start;
+            end = place.found->span_end;
+        }
+        for (s64 i = noted; i < names->count; i++) {
+            Decided_Name *name = &(*names)[i];
+            bool part = within(c, name->at, start, end) || within(c, name->used, start, end);
+            if (part && name->message < 0) name->message = m;
+        }
+    }
+}
+
 // Decides the chain `first` begins: each arm's condition in order until one
 // is true, whose then_block is taken; none true, the last else (or none).
 // Conditions after the true one aren't checked: they belong to what isn't
@@ -3296,7 +3343,10 @@ static void decide_if(Checker *c, Ast_If_Directive *first) {
     while (part && part->kind == AST_IF_DIRECTIVE) {
         Ast_If_Directive *arm = (Ast_If_Directive *)part;
         first->checked++;
+        s64 noted = c->file->decided_names.count, said = c->diag->messages.count;
+        if (c->deciding) c->condition = arm->condition;
         if (!check_if_condition(c, arm->condition)) {
+            if (c->deciding) note_failed_condition(c, arm->condition, noted, said);
             first->failed = true;
             for (Ast *rest = ast_next_arm(arm); rest && in_shadow(c); rest = ast_next_arm(rest)) {
                 first->checked++;
@@ -6392,6 +6442,7 @@ static void free_checker_fields(Checker *c) {
     for (s64 i = 0; i < c->file_imports.count; i++) array_free(&c->file_imports[i]);
     array_free(&c->file_imports);
     table_free(&c->ambiguous);
+    array_free(&c->withdrawn_messages);
     array_free(&c->unsized_c_parts);
     array_free(&c->scopes);
     array_free(&c->scope_owners);
@@ -6785,25 +6836,34 @@ bool check_in_a_branch(Checker *c, String name, Position at) {
 //
 // The branches taken were picked on a meaning the name doesn't have, so
 // this isn't the program that was written, and nothing found wrong in it
-// from here on is said (Checker.kept_messages), nor any of its code run. A
-// name whose new declaration is in the import's own scope, or that now has
-// none, was declared twice there, and a broken one had a syntax error: said
-// already, both. An alias can't be called u8, which check_const_value says.
+// from here on is said (Checker.kept_messages), nor any of its code run. Nor
+// is what a condition said of a value the name is part of, at any use of it,
+// "the condition of '#if' must be a bool, not 'int'" of an import's int
+// (issue #445, Decided_Name.message). A name whose new declaration is in the
+// import's own scope, or that now has none, was declared twice there, and a
+// broken one had a syntax error: said already, both. An alias can't be
+// called u8, which check_const_value says.
 static void check_decided_names(Checker *c) {
     Array<Decided_Name> *names = &c->file->decided_names;
     Table<bool> said = {};  // the declarations and built-in types something was said of, by their addresses
     for (s64 i = 0; i < names->count; i++) {
         Decided_Name *read = &(*names)[i];
         const void *meant = read->decl ? (const void *)read->decl : type_from_name(read->name);
-        if (table_get(&said, pointer_key(&meant))) continue;
+        s64 before = c->diag->messages.count;
         Ast *now = check_top_level_name(c, read->name, read->at);
         if (now ? now == read->decl : !check_said_ambiguous(c, read->at)) continue;
         if (now) {
             if (read->decl && check_scope_of(c, now->pos.file) == check_scope_of(c, read->decl->pos.file)) continue;
             if (!read->decl && now->kind == AST_CONST && may_be_alias(c, (Ast_Const *)now)) continue;
-            if (is_broken_entry(now)) continue;
-            say_in_a_branch(c, read->name, read->at, now, !read->decl && !written_in_a_branch(c, now));
         }
+        if (read->message >= 0) array_add(&c->withdrawn_messages, read->message);
+        if (now && is_broken_entry(now)) continue;
+        if (table_get(&said, pointer_key(&meant))) {
+            // Two imports' name is told at each use looked up: once here.
+            if (before < c->diag->messages.count) array_add(&c->withdrawn_messages, before);
+            continue;
+        }
+        if (now) say_in_a_branch(c, read->name, read->at, now, !read->decl && !written_in_a_branch(c, now));
         table_put(&said, string_copy(c->arena, pointer_key(&meant)), true);
         c->kept_messages = c->diag->messages.count;
         c->file->no_compile_time_code = true;
@@ -6953,6 +7013,13 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
         bool sooner = diag_comes_before(d, d->messages[message].pos, d->messages[*kept].pos);
         withdraw[sooner ? *kept : message] = true;
         if (sooner) *kept = message;
+    }
+    // What a condition said of a name that means something else now; after
+    // the notes, so one that repeats such a note goes with it. Those from
+    // kept_messages on are gone already.
+    for (s64 i = 0; i < c->withdrawn_messages.count; i++) {
+        s64 m = c->withdrawn_messages[i];
+        if (m < d->messages.count) withdraw[m] = true;
     }
     s64 withdrawn_before = 0;
     for (s64 m = 0; m < said_before; m++) {

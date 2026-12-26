@@ -21059,6 +21059,82 @@ TEST(a_built_in_types_name_a_condition_read_keeps_its_meaning) {
     arena_free(&a);
 }
 
+TEST(a_condition_says_one_error_of_a_name_that_changed) {
+    // A condition that failed for what an import's name meant, N an int, is
+    // told only that a branch declares the name (issue #445), or brings a
+    // second module that has it: at any use, whatever error the int gave,
+    // and through a constant or a type. An error of a value the name is no
+    // part of stays, and so does one of the import's N where it's the
+    // module's own import that shows it.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_condition_of_a_name_that_changed");
+    write_scope_module(&a, dir, "m", "module.rig", "N :: 3;\nM :: 4;\nText :: \"t\";\n");
+    write_scope_module(&a, dir, "n", "module.rig", "N :: true;\nM :: true;\n");
+    write_scope_module(&a, dir, "own", "module.rig", "#import \"m\";\n#if N { }\n");
+    struct Case {
+        const char *program;  // after m's #import and the branch that declares N, both on line 1
+        const char *before;   // what's said beside N's error, before it and after it
+        const char *at;       // where N's error is
+        const char *after;
+    };
+    const Case cases[] = {
+        {"#if N { }", "", "2:5", ""},
+        {"#if (N) { }", "", "2:6", ""},
+        {"#if !N { }", "", "2:6", ""},
+        {"#if OS == OS && N { }", "", "2:17", ""},
+        {"#if N == true { }", "", "2:5", ""},
+        {"#if N() { }", "", "2:5", ""},
+        {"#if N.x { }", "", "2:5", ""},
+        {"#if N[0] { }", "", "2:5", ""},
+        {"#if size_of(N) == 1 { }", "", "2:13", ""},
+        {"#if M == 3 { } else #if N { }", "", "2:25", ""},
+        {"#if N { }\n#if !N { }\n#if N == true { }", "", "2:5", ""},
+        {"K :: N;\n#if K { }", "", "2:6", ""},
+        {"K :: N == \"a\";\n#if !K { }", "", "2:6", ""},
+        // Each "'T' is not a type", of which a program keeps the first.
+        {"T :: N;\n#if size_of(T) == 1 { }\n#if size_of(T) == 2 { }", "", "2:6", ""},
+        // Another mistake.
+        {"#if Nope == N { }", "main.rig:2:5: unknown identifier 'Nope'\n", "2:13", ""},
+        {"#if N == 3 && Nope { }", "", "2:5", "main.rig:2:15: unknown identifier 'Nope'\n"},
+        {"#if N == 3 { }\n#if M { }", "", "2:5", "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n"},
+        {"S :: struct { a: Nope; }\n#if N && size_of(S) == 1 { }", "main.rig:2:18: unknown type 'Nope'\n", "3:5", ""},
+        {"#import \"own\";\n#if N { }", "", "3:5",
+         "modules/own/module.rig:2:5: the condition of '#if' must be a bool, not 'int'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        String text = string_printf(&a, "#import \"m\"; #if true { N :: true; }\n%s\nmain :: () { }\n",
+                                    cases[i].program);
+        String said = string_printf(&a, "%smain.rig:%s: 'N' is declared in a top-level #if, so it can't decide another "
+                                        "top-level #if\n%s", cases[i].before, cases[i].at, cases[i].after);
+        CHECK_STR(check_scoped(&a, dir, string_cstr(&a, text)), string_cstr(&a, said));
+    }
+#define BOTH(at, name, line) \
+    at ": '" name "' is both m's (at DIR/modules/m/module.rig:" line ":1) and n's (at DIR/modules/n/module.rig:" \
+    line ":1); import one by name, as in M :: #import \"m\";\n"
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\"; #if true { #import \"n\"; }\n#if N { }\n#if !N { }\nmain :: () { }\n"),
+              BOTH("main.rig:2:5", "N", "1"));
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\"; #if true { #import \"n\"; }\n#if N { }\n#if !N { }\n#if M { }\n"
+                           "main :: () { }\n"),
+              BOTH("main.rig:2:5", "N", "1") BOTH("main.rig:4:5", "M", "2"));
+#undef BOTH
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nS :: struct { a: [Text]u8; }\n#if size_of(S) == 1 { }\n"
+                           "#if true { Text :: 3; }\nmain :: () { }\n"),
+              "main.rig:2:19: 'Text' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // A name that is a built-in type's the same, and a broken declaration's,
+    // whose syntax error is the one said.
+    CHECK_STR(check_scoped(&a, dir, "#if true { u8 :: true; }\n#if u8 { }\nmain :: () { }\n"),
+              "main.rig:2:5: 'u8' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#if true { N :: 3 4; }\n#if N { }\nmain :: () { }\n"),
+              "main.rig:2:19: expected ';', found integer literal\n");
+    // Nothing changed: the condition's error is said.
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#if false { N :: true; }\n#if N { }\nmain :: () { }\n"),
+              "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n");
+    arena_free(&a);
+}
+
 TEST(an_enum_over_a_named_imports_type) {
     // The name after `enum` is a name alone, so a named import's type goes
     // there through an alias of it, and the enum has that type's size.

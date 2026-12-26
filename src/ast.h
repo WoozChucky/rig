@@ -1347,6 +1347,9 @@ struct Decided_Name {
     String name;
     Position at;
     Ast *decl;
+    Position used;  // the name in the condition itself that reached this one: `at`, when it's written there
+    s64 message;    // which message, an index of Diagnostics.messages, a failed condition said of a value this
+                    // name is part of; -1 for none
 };
 
 // A scope the checker opened in editor mode (Ast_File.kept_scopes): the

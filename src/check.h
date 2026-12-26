@@ -218,6 +218,10 @@ struct Checker {
     // names and imports alone, and file_only is counted in neither list.
     Array<Check_Scope> joined_scopes;  // by Ast_File.scopes index
     Array<Check_Scope> joined_files;   // by file (Position.file)
+    Ast *condition;              // a decider's: the condition it's working out, and the last name written
+    Position condition_name;     // in it that was looked up (check_top_level_name)
+    Array<s64> withdrawn_messages;  // the messages, by index, check()'s end withdraws: what a condition said
+                                    // of a name that means something else now (check_decided_names)
     s64 kept_messages;           // how many messages, from the first, check()'s end keeps, when a name a
                                  // decider read means something else now (check_decided_names); 0: all
     Type *type_info_type;        // Preload's Type_Info (spec 3.16): what type_info(T) points at; null
