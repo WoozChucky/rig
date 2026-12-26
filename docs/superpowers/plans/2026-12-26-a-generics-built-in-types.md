@@ -16,18 +16,19 @@
 
 1. Two modules, each with `u8 :: N;`, both imported plainly: `Row :: struct (N: int) { v: [N]u8; }`, `f :: (a: $T, b: u8)` and `operator + :: (a: V($N), b: u8)` give `'u8' is both a's ... and b's ...`. A plain struct or procedure with the same types builds.
 2. One such import, and a branch that declares `u8` too: a condition that lays the struct out, `#if size_of(Row(3)) == 3`, gives `'u8' is declared in a top-level #if, so it can't decide another top-level #if`.
-3. These build on main already: `Box(u8)` in a generic's field, a `$N: u8` parameter, `size_of(u8)` in a generic's body, a struct's argument, `R(u8)`.
+3. These build on main already: `Box(u8)` in a generic struct's field (in a generic's signature it's refused, as in 1), a `$N: u8` parameter, `size_of(u8)` in a generic's body, a struct's argument, `R(u8)`.
 4. These stay errors, and are right: `f(u8)` for `f :: ($T: Type)` and `T == u8` in a `#modify` block read `u8` as an expression, which is then the constant (5.20).
+5. A constant that names another is worked out by the lookup too, as it may be an alias: `u8 :: A; A :: size_of(R(2));`, with `R :: struct (N: int) { v: [N]u8; }`, is `'u8' is defined in terms of itself` on main, and builds with the change, rightly. `u8 :: A; A :: int;` stays `'u8' is a built-in type`, said in the constant's own turn.
 
 ## Global Constraints
 
-- No message is new, and no program that builds changes.
+- No message is new, and no program that builds on main changes.
 - The change stays one condition.
 
 ## Review Focus
 
 - A `$u8` parameter, refused, and a constant parameter named as a built-in type: the tests before the changed line (`is_type_parameter`, `is_mistyped`, `is_constant_parameter`) come first, as now.
-- What the skipped lookup did besides finding the name: it works an alias out, and an alias can't be named as a built-in type.
+- What the skipped lookup did besides finding the name: it works an alias out, and an alias can't be named as a built-in type; a constant's own mistake is still said in its own turn (fact 5).
 - Any other place where a generic looks a written type's name up without asking `type_from_name` first.
 
 ### Task 1: The lookup
@@ -65,7 +66,7 @@ TEST(a_generic_writes_a_built_in_type) {
 }
 ```
 
-- [ ] **Step 2:** `bin/unit-tests a_generic_writes` fails: both programs give errors at each `u8`.
+- [ ] **Step 2:** `bin/unit-tests a_generic_writes` fails: the first program gives fact 1's error at each `u8` but `Row`'s `Box(u8)`, the second fact 2's alone, at `Row`'s first `u8`.
 - [ ] **Step 3: the code:**
 
 ```cpp
