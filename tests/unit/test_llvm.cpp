@@ -211,6 +211,9 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
         {"take :: (p: *u8) #foreign libc;\nunused: [3000000000]u8;\ntable: [2500000000]u8;\n"
          "main :: () { take(*table[0]); }",
          true, 1996488704, 0, 0, "3:1"},
+        // memcpy is C's name, so LLVM gives the variable another.
+        {"take :: (p: *u8) #foreign libc;\nmemcpy: [5000000000]u8;\nmain :: () { memcpy[0] = 1; take(*memcpy[0]); }",
+         true, 1996488704, 0, 0, "2:1"},
     };
     Arena a = arena_make();
     os_make_directory(str(".build"));
