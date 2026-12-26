@@ -20597,6 +20597,10 @@ TEST(a_guessed_name_gives_way_to_an_imports) {
                            "main :: () { x: Table; y: bool = x.n; }\n"),
               "main.rig:2:7: expected '::', found '('\n"
               "main.rig:3:34: a value of type 'int' doesn't convert to 'bool' implicitly\n");
+    // But not a procedure's without its '::', which is what was meant.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nTable (a: string) {\n}\nmain :: () { Table(\"a\"); }\n"),
+              "main.rig:2:7: expected '::', found '('\n");
     CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
                         str("#scope_file\nBox x :: 5;\n#scope_export\nBag y :: 5;\nf :: (b: Box) {}\n")));
     CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\nmain :: () { b: Bag; c: Box; }\n"),
@@ -22702,6 +22706,22 @@ TEST(a_name_declared_twice_is_one_error) {
     arena_free(&a);
 }
 
+TEST(a_type_declared_as_in_c_in_a_body_is_one_error) {
+    // Each word of a declaration written as in C is declared in a body too,
+    // and a use of one as a type says nothing more (issue #427). A variable
+    // declared as one is still no type.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "main :: () {\n    struct P { int a; };\n    p: P;\n    q: *P;\n    r := P.{1};\n"
+                           "    p.a = 1;\n    n: int;\n    m: n;\n}\n"),
+              "2:5: expected an expression, found 'struct'\n8:8: 'n' is not a type\n");
+    CHECK_STR(check_source(&a, "main :: () { typedef int Num; y: Num; y = 1; z := cast(Num) 2; }\n"),
+              "1:22: expected ';', found identifier 'int'\n");
+    CHECK_STR(check_source(&a, "main :: () { enum E { A, B }; e: E; f: [2]E; }\n"),
+              "1:14: expected an expression, found 'enum'\n");
+    arena_free(&a);
+}
+
 TEST(a_pointer_declared_as_in_c_is_one_error) {
     // `P *p = e;` is read as a product: P, a type, is the mistake, and p is
     // declared (issue #427). A product of values is as before.
@@ -22728,6 +22748,9 @@ TEST(a_pointer_declared_as_in_c_is_one_error) {
               "2:14: 'P' is a type, not a value\n2:17: unknown identifier 'p'\n2:20: unknown identifier 'q'\n"
               "2:24: only a call can give several values, as in q, r := divmod(7, 2);\n"
               "2:27: unknown identifier 'p'\n");
+    // Nor one of a '-', which no C declaration has before its name.
+    CHECK_STR(check_source(&a, "P :: struct { x: int; }\nmain :: () { P * -r; r = 1; }\n"),
+              "2:14: 'P' is a type, not a value\n2:19: unknown identifier 'r'\n2:22: unknown identifier 'r'\n");
     // Of a type whose own declaration failed, p is said to be unknown there
     // alone.
     CHECK_STR(check_source(&a, "struct P { x: int; }\nmain :: () { P *p = null; p.x = 1; P **q; q = p; }\n"),

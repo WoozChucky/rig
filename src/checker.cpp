@@ -511,6 +511,9 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
                    "'" STR_FMT "' is a variable of type 'Type', not a type; type_info(" STR_FMT
                    ") describes it, as in type_info(" STR_FMT ").size",
                    STR_ARG(written->name), STR_ARG(written->name), STR_ARG(written->name));
+    } else if (decl->kind == AST_VAR && ((Ast_Var *)decl)->is_guess && !decl->type) {
+        // A name only guessed, of no type, which may have been a type's
+        // (`struct P { int a; };` in a body): its statement's error was said.
     } else if (decl->kind != AST_PROC || !((Ast_Proc *)decl)->is_broken) {
         // A module's as written, "'J.count' is not a type".
         diag_error(c->diag, written->pos, "'" STR_FMT "' is not a type",
@@ -3912,6 +3915,7 @@ static void check_statement(Checker *c, Ast *statement) {
             check_expression(c, is_type ? type : product);  // not check_value, which takes a type in a #modify block
             if (statement->kind == AST_ASSIGN) check_value(c, ((Ast_Assign *)statement)->value);
             Ast_Var *guess = ast_new<Ast_Var>(c->arena, AST_VAR, name->pos);
+            guess->span_end = statement->span_end;  // visible from there, as any statement's (names.h)
             guess->name = ((Ast_Name *)name)->name;
             guess->is_guess = true;
             declare_guess(c, guess);

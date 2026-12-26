@@ -940,6 +940,22 @@ TEST(a_broken_statements_names_are_visible_after_it) {
     arena_free(&a);
 }
 
+TEST(a_pointer_declared_as_in_c_is_visible_after_its_statement) {
+    // The p of `P *p = null;`, which only the checker makes (issue #427), is
+    // visible from its statement's end, in a generic's shadow too.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a,
+            "P :: struct { x: int; }\nmain :: () {\n    P *p = null;\n    P **q;\n    p.x = 1;\n}\n"
+            "f :: (t: $T) {\n    P *p = null;\n}\n",
+            &x, "3:5: 'P' is a type, not a value\n4:5: 'P' is a type, not a value\n8:8: unknown identifier 'p'\n");
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0),
+              "2:12-6:2 in the top level: p from 3:17, q from 4:10\n"
+              "7:14-9:2 in the top level: t from 7:14, T from 7:14, p from 8:17\n");
+    indexed_free(&x);
+    arena_free(&a);
+}
+
 TEST(a_broken_headers_names_are_visible_from_its_end) {
     // An if whose broken header would have declared names owns a scope from
     // the if to the end of its else parts, whose scopes are in it; a
