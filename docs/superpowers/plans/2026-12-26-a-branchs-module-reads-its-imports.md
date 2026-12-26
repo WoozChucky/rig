@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- A program main accepts is accepted, and means the same (Limits have the one known exception).
+- A program main accepts is accepted, and means the same.
 - What main finds for a name, it finds as before: the new look comes last, for a condition in a file a branch read, where main has nothing.
 - No message is new, and none is reworded.
 - A program with no top-level `#if`, or with none in what a branch reads, gives the same output and takes the same time.
@@ -75,7 +75,7 @@
   - `#if C.GIVEN`, where one of `config`'s own `#if`s declares `GIVEN`, is `'GIVEN' isn't one of config's public names`. It was `'C' is imported by an #import in a top-level #if, ...`.
   - `#if N { }` and then `#if true { N :: true; }`, where `config` has `N :: 3;`, is two errors, `must be a bool, not 'int'` and `'N' is imported by an #import in a top-level #if, ...`. It was `'N' is declared in a top-level #if, ...` alone. Two such errors are among the limits of #441's plan.
 - **A name that a later branch hides may be told by its `#import` or `#load`**, where main says `is declared in a top-level #if`: it's said at the end now, when the branch is known. 4.9 has both.
-- **An import's name that is a built-in type's too, used as a value, is now the import's.** Where `config` has `u8 :: 3;`, main takes `#if u8 == u16` in a branch's module for the two built-in types and says nothing. Now `u8` there is `config`'s constant, or a named import `u8`, as when the module is imported outside every `#if`, so such a program may take the other branch or be refused. It's the one change known to what main accepts, and none of fact 6's programs met it.
+- **A name that is a built-in type's too still means the type**, as on main: where `config` has `u8 :: 3;`, `#if u8 == 3` in a branch's module is `'==' compares a type only with a type, as in T == int`, though `u8` is `config`'s constant anywhere else there. The prototype found the constant, so `#if u8 == u16`, which main accepts, took the other branch when `config` had `u16 :: 3;` too, or was refused.
 
 ## Review Focus
 
@@ -130,6 +130,7 @@ static void check_branch_read_cases(Arena *a, String dir, const Branch_Read_Case
   | `#load "part.rig";\nIF(DEBUG)\nUSES`, `part.rig` being `#import "m";` | `modules/sound/module.rig:3:18` |
   | `#import "m";\nIF(DEBUG)\nUSES`, main's branch importing `loud`, then `m` and `sound`, with the `#import "m";` outside after the `#if` and before it | the same, each |
   | none; `x.rig` being `#import "m";\nIF(DEBUG)\nUSES` and main `#import "other";\n#if true { #load "x.rig"; }` | `x.rig:3:18` |
+  | `#import "types";\ns8 :: #import "types";\nIF(u8 != u16 && s8 != s16)\nUSES`, `types`, which main imports, being `u8 :: 3;\nu16 :: 3;` | `modules/sound/module.rig:4:18` |
 
   `TEST(a_condition_in_what_a_branch_read_uses_nothing_a_branch_gave)`: `m` is `DEBUG :: true;\nN :: 3;\n#if true { GIVEN :: true; }\n#scope_module\nOWN :: true;`, `n` is `DEBUG :: true;`, `late` is `LATE :: true;\nDEBUG :: true;`, and main is `#import "m";\nK :: #import "n";\n#if true { #import "sound"; }`. IMPORTED stands for `is imported by an #import in a top-level #if, so it can't decide another top-level #if`, and the place is in `modules/sound/module.rig`:
 
@@ -310,6 +311,9 @@ static void index_joined_name(Checker *c, Branch_Name_Place place, String name, 
 // here on change of a name found so is told at the end
 // (check_decided_names), as of any an import had.
 static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet) {
+    // A built-in type's name, which a constant may have too, means the type
+    // here, as when a branch declares the constant (report_undeclared).
+    if (type_from_name(name)) return nullptr;
     index_branches(c);
     s32 scope = check_scope_of(c, at.file);
     Check_Scope *in_file = &c->joined_files[at.file], *in_scope = &c->joined_scopes[scope];
@@ -387,7 +391,7 @@ main: 2
 // settings, a module of tests/run's project: what the #ifs of sound and echo
 // read, for if_in_a_branchs_module.rig.
 VERBOSE :: true;
-Sample :: u16;
+Sample :: struct { level: u16; }
 Frame :: struct (T: Type) { left: T; right: T; }
 CHANNELS :: size_of(Frame(Sample)) / size_of(Sample);
 ```
@@ -432,9 +436,9 @@ S :: #import "settings";
 - [ ] **Step 2: Run it:** `bin/run-tests --only if_in_a_branchs`. Expected: `6 passed, 0 failed`. On main 5 of the 6 fail, with `unknown identifier 'VERBOSE'` and, twice, `'S' is imported by an #import in a top-level #if, ...`.
 - [ ] **Step 3: The spec.** In 4.9, "What a condition may use", after "and the structs and enums whose sizes they take).":
 
-  > The `#if`s of a module that only a branch imports, or of a file that only a branch loads, may use the same constants, those of a module read outside every `#if`: an `#import` written outside every `#if`, in that file or in another of its scope that a branch read, shows them, or, a named one, gives the name to reach them by, `C.DEBUG`. A file read outside every `#if` is one whatever branches load it too, before that `#load` or `#import` or after it. A name that the condition's file sees only through an `#import` in a branch, or, when that file is read outside every `#if`, only through one in a file a branch read, is `unknown identifier` there, though it is declared outside every `#if`.
+  > The `#if`s of a module that only a branch imports, or of a file that only a branch loads, may use such constants of the modules read outside every `#if`, whatever branches import those as well: an `#import` written outside every `#if`, in that file or in another of its scope, shows them, or, a named one, reaches them, as `C.DEBUG`. A constant or a type of those modules that the condition's file sees only through a plain `#import` in a branch, or, when that file is read outside every `#if`, only through one in a file a branch read, is `unknown identifier` there, or `unknown type`.
 
-  and in the next sentence, "a file that only a taken branch loads and that has been read by then" gets "(but for such a `C`)" after it.
+  and in the next sentence, "a file that only a taken branch loads and that has been read by then" gets "(but for such a `C`, used in a file only a branch read)" after it.
 - [ ] **Step 4: Both full suites**, on Windows in debug and release and on Linux in debug. Expected on Windows: `2287 passed, 0 failed, 1 skipped` and `3930 passed, 0 failed, 5 skipped`. On Linux: `2271 passed, 0 failed` and `3901 passed, 0 failed, 6 skipped`.
 - [ ] **Step 5: Compare with main** over every tracked `.rig` file, with `rig check` and an untrusted `rig lsp-check`: no file differs. Compare trees without a `.build`. Commit: `A program and the spec for a branch's module that reads its imports`.
 
