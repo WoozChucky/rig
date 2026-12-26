@@ -21113,6 +21113,9 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
          "main.rig:2:1: 'S' contains itself; it can hold a pointer to itself, *S\n", "2:19", ""},
         {"S :: struct { k: *[C + N]S; }\nC :: cast(int) (S.{}.k == null);\n#if S.{}.k == null { }",
          "main.rig:2:15: 'k' is defined in terms of itself\n", "2:24", ""},
+        {"K :: K + N;\n#if K == 3 { }", "main.rig:2:1: 'K' is defined in terms of itself\n", "2:10", ""},
+        {"E :: enum { A :: N + cast(int) E.B; B; }\n#if E.A == .B { }",
+         "main.rig:2:1: 'E' is defined in terms of itself\n", "2:18", ""},
         {"#import \"own\";\n#if N { }", "", "3:5",
          "modules/own/module.rig:2:5: the condition of '#if' must be a bool, not 'int'\n"},
     };
