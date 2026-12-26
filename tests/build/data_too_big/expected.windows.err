@@ -10,3 +10,6 @@ zeroed.rig:2:1: error: the program and its variables take more than 1996488704 b
 many.rig:3:1: error: the program and its variables take more than 1996488704 bytes, the most Windows runs
     two: [1900000000]u8;
     ^
+image.rig:1:1: error: the program and its variables take more than 1996488704 bytes, the most Windows runs
+    table: [1996420000]u8;
+    ^

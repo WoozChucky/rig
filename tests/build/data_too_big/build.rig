@@ -13,6 +13,9 @@
     // needs `after`.
     build("zeroed", "zeroed.rig");
     build("many", "many.rig");
+    // Its variables fit, but not beside its code: known by the size of the
+    // executable, once it's linked, which only Windows limits.
+    #if OS == .WINDOWS { build("image", "image.rig"); }
     build("fine", "fine.rig");
 }
 
