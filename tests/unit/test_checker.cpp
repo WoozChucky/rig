@@ -14738,6 +14738,25 @@ TEST(an_instance_made_while_making_another_is_found_again) {
     arena_free(&a);
 }
 
+TEST(instances_are_found_past_one_whose_binding_lost_its_type) {
+    // The first of f's instances is made for a *Loop, which has no type once
+    // Loop is found in a circle. The others, made after it, are still found
+    // again.
+    Arena a = arena_make();
+    Checked c = check_src(&a, "p: *Loop;\n"
+                              "G := f(p);\n"
+                              "Loop :: struct { l: Loop; }\n"
+                              "f :: (x: $T) -> int { return 1; }\n"
+                              "main :: () { f(1); f(true); f(2); f(false); }\n");
+    CHECK_STR(messages(&a, &c.list->diag), "2:6: a global's value must be known while compiling, for now\n"
+                                           "3:1: 'Loop' contains itself; it can hold a pointer to itself, *Loop\n");
+    Ast_Proc *f = (Ast_Proc *)global_named(&c, "f");
+    CHECK_EQ(f->instances.count, 3);
+    CHECK(!((Ast_Alias *)f->instances[0]->bindings[0])->aliased);
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
 TEST(instances_are_one_per_set_of_types) {
     // Each set of types a call infers makes one instance, which every call
     // with that set shares: int and s64 are two types, float and float32
