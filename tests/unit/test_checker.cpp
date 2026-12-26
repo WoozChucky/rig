@@ -16159,6 +16159,7 @@ TEST(an_alias_of_no_type_is_one_mistake) {
          "1:14: 'T' is not a type\n"},
         // A chain fails by its last alias, whichever of its names a use has.
         {"NT :: 5;\nT :: NT;\nU :: T;\ng: U;\nh: T;\nmain :: () { }\n", "4:4: 'U' is not a type\n"},
+        {"NT :: 5;\nT :: NT;\nU :: T;\nV :: U;\ng: V;\nh: T;\nmain :: () { }\n", "5:4: 'V' is not a type\n"},
         // A procedure, an enum's member.
         {"T :: f;\nf :: () { a: T; b: T; }\nmain :: () { }\n", "2:14: 'T' is not a type\n"},
         {"T :: E.A;\nE :: enum { A; }\ng: T;\nh: T;\nmain :: () { }\n", "3:4: 'T' is not a type\n"},
@@ -16170,6 +16171,14 @@ TEST(an_alias_of_no_type_is_one_mistake) {
          "1:35: 'U' is not a type\n    in 'f' with X = bool, called at test.rig:2:20\n"},
         {"NT :: 5;\nT :: NT;\nf :: (a: $X) { x: T; y: T; }\nmain :: () { f(1); f(true); }\n",
          "3:19: 'T' is not a type\n    in 'f' with X = int, called at test.rig:4:14\n"},
+        // A constant parameter is no alias of its argument, whose name says
+        // nothing of the body's mistakes. An alias of the parameter is one.
+        {"C :: 5;\nW :: C;\nf :: ($N: int) { a: N; }\nh :: ($M: int) { a: M; }\nmain :: () { f(W); h(W); }\n",
+         "3:21: 'N' is not a type\n    in 'f' with N = 5, called at test.rig:5:14\n"
+         "4:21: 'M' is not a type\n    in 'h' with M = 5, called at test.rig:5:20\n"},
+        {"C :: 5;\nf :: ($N: int) { U :: N; V :: N; x: U; y: V; z: U; }\nmain :: () { f(C); }\n",
+         "2:37: 'U' is not a type\n    in 'f' with N = 5, called at test.rig:3:14\n"
+         "2:43: 'V' is not a type\n    in 'f' with N = 5, called at test.rig:3:14\n"},
         // A use in a constant's value is that constant's own mistake, said
         // there or not.
         {"NT :: 5;\nT :: NT;\ng: T;\nX :: cast(T) 1;\nh: X;\nmain :: () { }\n", "3:4: 'T' is not a type\n"},
@@ -16181,6 +16190,10 @@ TEST(an_alias_of_no_type_is_one_mistake) {
         {"g: U;\nU :: T;\nT :: v;\nv := 5;\nmain :: () { x: U; }\n",
          "3:6: the value of constant 'T' isn't known while compiling\n"},
         {"g: Y;\nY :: X;\nX :: 1 + \"a\";\nmain :: () { }\n", "3:8: '+' needs numbers, not 'string'\n"},
+        // One that keeps its type through its mistake is a value, and its
+        // alias a second mistake.
+        {"C :: 300 + cast(u8) 0;\nT :: C;\ng: T;\nh: T;\nmain :: () { }\n",
+         "1:6: 300 doesn't fit in 'u8'\n3:4: 'T' is not a type\n"},
         // Or it's the alias's own, a circle through a value.
         {"g: T;\nT :: NT;\nNT :: T == 5;\nmain :: () { }\n", "2:1: 'T' is defined in terms of itself\n"},
         // Two aliases are two mistakes, and so are two uses of a constant
@@ -20668,6 +20681,13 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
                            "main :: () { }\n"),
               "main.rig:2:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"
               "main.rig:4:1: 'A' is already declared at DIR/main.rig:3:1\n");
+    // And so does an alias's one note (an_alias_of_no_type_is_one_mistake),
+    // a condition's: f's comes sooner in the file, but isn't said.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nf :: (a: T) { }\nS :: struct { a: T; }\n#if size_of(S) > 4 { }\n"
+                           "#if size_of(Byte) == 1 { Byte :: u16; }\nT :: NT;\nNT :: 5;\nmain :: () { }\n"),
+              "main.rig:3:18: 'T' is not a type\n"
+              "main.rig:5:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
     arena_free(&a);
 }
 

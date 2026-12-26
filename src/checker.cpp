@@ -6809,10 +6809,13 @@ static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, Ast_Co
 // T :: NT;` with `NT :: 5;`. *alias is the last whose value is a name, T,
 // the alias whose declaration is the mistake, or null when k's own is none:
 // each use of NT itself as a type is a mistake of its own, as each use of a
-// name declared nowhere is. (A circle ends it too, as in may_be_alias.)
+// name declared nowhere is. So is a constant parameter's, `$N: int`, which
+// ends the walk: its binding's value is the argument, maybe a name of the
+// caller's, but no declaration made it an alias, so it has no `end`. (A
+// circle ends it too, as in may_be_alias.)
 static Ast_Const *follow_alias(Checker *c, Ast_Const *k, Ast_Const **alias) {
     *alias = nullptr;
-    for (s64 steps = 0; steps <= c->top_level_names && k->value && written_as_name(k->value); steps++) {
+    for (s64 steps = 0; steps <= c->top_level_names && k->end.line && k->value && written_as_name(k->value); steps++) {
         *alias = k;
         Ast *named = k->value->kind == AST_NAME ? ((Ast_Name *)k->value)->decl : nullptr;
         if (!named || named->kind != AST_CONST) break;
@@ -6885,9 +6888,10 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
         Ast_Const *alias;
         Ast_Const *repeated[] = {(*notes)[i].constant, follow_alias(c, (*notes)[i].constant, &alias)};
         for (Ast_Const *constant : repeated) {
-            // A value, whatever its mistakes, keeps its notes, and so does a
-            // constant still under way, which only a #run's exit() leaves so
-            // (withdraw_at_exit): its type isn't known yet.
+            // A value, whatever its mistakes, has none its notes repeat, and
+            // nor has a constant still under way, which only a #run's exit()
+            // leaves so (withdraw_at_exit): its type isn't known yet. The
+            // loop below still keeps one note of an alias.
             if (constant->type || constant->resolve == RESOLVE_UNDER_WAY) continue;
             key.count = 0;
             String address = pointer_key((const void *const *)&constant);
@@ -6937,7 +6941,8 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
 // the answer comes from the state reached by then, not a finished check's.
 // A constant not worked out yet has said no mistake of its own, and one
 // still under way, the #run perhaps in its value, may yet get a type, as
-// `X :: (300 + cast(u8) 0) + #run stop();` would: the notes of both stay.
+// `X :: (300 + cast(u8) 0) + #run stop();` would: the notes of both stay
+// (of an alias's, only the first, as at check()'s end).
 // So may a note of a constant worked out whose only mistake is a note of
 // one not worked out yet, `X :: cast(Y) 1;` with `Y :: 5;` after the
 // #run: Y has no type yet, so that note isn't X's own mistake, though a

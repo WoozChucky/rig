@@ -48,6 +48,7 @@
 - `Y :: X;` with `X :: K + 1;` and the mistake in `K`: `Y`'s first use is said when it comes before `Y` is worked out, and not after, as on main.
 - `X :: f;` with `f :: (a: X) { }` says `'X' is defined in terms of itself` or `'X' is not a type`, by the order of the two, as on main.
 - `U :: T;` with `T` in a circle through a value, `T :: C; C :: T == 5;`: `U`'s first use is said beside the circle. Main says every one.
+- A chain of some 50 local aliases or more, longer than the program has top-level names, may be said more than once: the walk's bound counts only those names.
 - A chain is walked once per use: 5,000 aliases in one chain, each used wrongly, take 0.118 s, and 0.028 s on main. No chain a person writes shows it, and a valid program never comes here.
 
 ## Review Focus
@@ -87,15 +88,19 @@
   | `main :: () { x: T; }` `g: T;` `T :: NT;` `NT :: 5;` | `1:17: 'T' ...` |
   | `f :: () { a: T; }` `S :: struct { b: *T; }` `g: [2]T;` `T :: NT;` `NT :: 5;` | `1:14: 'T' ...` |
   | `NT :: 5;` `T :: NT;` `U :: T;` `g: U;` `h: T;` | `4:4: 'U' ...` |
+  | `NT :: 5;` `T :: NT;` `U :: T;` `V :: U;` `g: V;` `h: T;` | `5:4: 'V' ...` |
   | `T :: f;` `f :: () { a: T; b: T; }` | `2:14: 'T' ...` |
   | `T :: E.A;` `E :: enum { A; }` `g: T;` `h: T;` | `3:4: 'T' ...` |
   | `NT :: 5;` `main :: () { T :: NT; x: T; y: T; }` | `2:26: 'T' ...` |
   | `f :: (a: $X) { T :: 5; U :: T; x: U; y: U; }` `main :: () { f(1); f(true); }` | `1:35: 'U' ...` twice, in each instance's chain |
   | `NT :: 5;` `T :: NT;` `f :: (a: $X) { x: T; y: T; }` `main :: () { f(1); f(true); }` | `3:19: 'T' ...`, in `f` with `X = int` |
+  | `C :: 5;` `W :: C;` `f :: ($N: int) { a: N; }` `h :: ($M: int) { a: M; }` `main :: () { f(W); h(W); }` | `3:21: 'N' ...` and `4:21: 'M' ...`, each in its instance's chain |
+  | `C :: 5;` `f :: ($N: int) { U :: N; V :: N; x: U; y: V; z: U; }` `main :: () { f(C); }` | `2:37: 'U' ...` and `2:43: 'V' ...`, in `f` with `N = 5` |
   | `NT :: 5;` `T :: NT;` `g: T;` `X :: cast(T) 1;` `h: X;` | `3:4: 'T' ...` |
   | `T :: NT;` `f :: (a: T) { }` `#if size_of(S) > 4 { }` `S :: struct { a: T; }` `NT :: 5;` | `2:10: 'T' ...` |
   | `g: U;` `U :: T;` `T :: v;` `v := 5;` `main :: () { x: U; }` | `3:6: the value of constant 'T' isn't known while compiling` |
   | `g: Y;` `Y :: X;` `X :: 1 + "a";` | `3:8: '+' needs numbers, not 'string'` |
+  | `C :: 300 + cast(u8) 0;` `T :: C;` `g: T;` `h: T;` | `1:6: 300 doesn't fit in 'u8'`, `3:4: 'T' ...` |
   | `g: T;` `T :: NT;` `NT :: T == 5;` | `2:1: 'T' is defined in terms of itself` (passes on main) |
   | `NT :: 5;` `T :: NT;` `U :: NT;` `g: U;` `h: T;` `i: U;` | `4:4: 'U' ...`, `5:4: 'T' ...` |
   | `NT :: 5;` `T :: NT;` `g: NT;` `h: T;` `i: NT;` `j: T;` | `3:4: 'NT' ...`, `4:4: 'T' ...`, `5:4: 'NT' ...` |
@@ -103,9 +108,11 @@
 
   A new `a_modules_alias_of_no_type_is_one_mistake`, before `a_file_only_named_import` (the helpers it needs are above it): module `m` with `COUNT :: 5; T :: COUNT;`, `part.rig` with `g: U; h: J.T; i: T;`, and a main file of `#load "part.rig";`, `J :: #import "m";`, `#import "m";`, `U :: J.T;`, `main :: () { x: J.T; y: U; }`: only `main.rig:5:19: 'J.T' is not a type`.
 
+  In `a_name_a_condition_read_that_changed_is_the_one_error`, a condition's use of an alias below another use that `Checker.kept_messages` withdraws: the condition's is said.
+
   In `shadows_say_nothing` (test_names.cpp), a generic nobody calls whose body uses an alias above `main`'s use of it: the editor's check says what the plain one does.
 - [ ] **Step 2: run them.** `bin/unit-tests alias_of_no_type`: 0 passed, 2 failed, every program with an error too many. `shadows_say_nothing` passes on main: it guards the new code.
-- [ ] **Step 3: the code.** `follow_alias(c, k, &alias)` walks from constant `k` through the constants its value names, by the `Ast_Name.decl` the checker set, while the value is a name (`written_as_name`). It returns the last constant, and gives the last one whose value is a name. In `withdraw_repeated_not_a_type` the first loop asks for the own mistake of the note's constant, as on main, and of the one `follow_alias` returns: an alias has one of its own in a circle, `T :: NT;` with `NT :: T == 5;`. A second loop, over the notes not withdrawn, keeps for each `alias` the note whose place comes first (`diag_comes_before`), and withdraws the others; of two at one place, the one said first stays.
+- [ ] **Step 3: the code.** `follow_alias(c, k, &alias)` walks from constant `k` through the constants its value names, by the `Ast_Name.decl` the checker set, while the value is a name (`written_as_name`). It ends at a constant parameter, whose binding's value is the call's argument: a parameter is no alias. It returns the last constant, and gives the last one whose value is a name. In `withdraw_repeated_not_a_type` the first loop asks for the own mistake of the note's constant, as on main, and of the one `follow_alias` returns: an alias has one of its own in a circle, `T :: NT;` with `NT :: T == 5;`. A second loop, over the notes not withdrawn, keeps for each `alias` the note whose place comes first (`diag_comes_before`), and withdraws the others; of two at one place, the one said first stays.
 - [ ] **Step 4: the spec,** 3.22, two additions. After "`C :: size_of(S);`, written where a type goes, is `'C' is not a type`.": "An alias of what is no type, `T :: N;` with `N :: 5;`, is one mistake: `'T' is not a type` is said at its first use as a type, in the order errors are printed in (section 9.1), and its other uses, by another alias of it too, `U :: T;`, say nothing more." And of a constant whose own mistake was said, after "before its declaration or after": ", and neither does an alias of it, `Y :: X;`".
 - [ ] **Step 5: both suites,** debug and release on Windows, debug on Linux: 0 failed. No file of tests/errors changes. The prototype: 2,289 unit tests and 3,930 of run-tests on Windows.
 - [ ] **Step 6: compare with main** (see below), then **commit.**

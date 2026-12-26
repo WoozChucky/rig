@@ -621,7 +621,8 @@ struct Ast_Const : Ast {
                           // withdraw_repeated_not_a_type). {} for the constants parse_constant doesn't
                           // make: an enum's member, which no type name finds, and a constant
                           // parameter's binding or OS, whose type is set, so no note of theirs is
-                          // withdrawn. For one a broken statement stands for (parser.cpp's
+                          // withdrawn, and which are no aliases, whatever a binding's value names
+                          // (follow_alias). For one a broken statement stands for (parser.cpp's
                           // recover_statement), the statement's last token (Ast_Error.end), which
                           // may be a '}'
 };
