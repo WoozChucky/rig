@@ -1342,15 +1342,26 @@ struct Constant_Not_A_Type {
 // A name an import gave a top-level #if's condition, or what one reached,
 // or a built-in type's name read there as a value: the name, where it's
 // written, and the declaration it meant when the #if was decided, null for
-// the built-in type (Ast_File.decided_names).
+// the built-in type, and for a name two imports have, which means neither
+// (Ast_File.decided_names).
 struct Decided_Name {
     String name;
     Position at;
     Ast *decl;
     Position used;  // the name in the condition itself that reached this one: `at`, when it's written there
-    s64 message;    // which message, an index of Diagnostics.messages, a failed condition said of a value this
-                    // name is part of; -1 for none
-    bool ambiguous; // two imports have it, which `message` says, in the order the files were read
+    s64 ambiguous;  // for a name two imports have, which message, an index of Diagnostics.messages, says so,
+                    // in the order the files were read; -1 for any other
+    bool changed;   // it means something else now (check_decided_names)
+};
+
+// A top-level #if's condition that failed (Ast_File.failed_conditions):
+// the names noted on the way, from the `noted`th of Ast_File.decided_names
+// to just before the noted_end'th, and its errors, from the `said`th of
+// Diagnostics.messages to just before the said_end'th.
+struct Failed_Condition {
+    Ast *condition;
+    s64 noted, noted_end;
+    s64 said, said_end;
 };
 
 // A scope the checker opened in editor mode (Ast_File.kept_scopes): the
@@ -1514,8 +1525,10 @@ struct Ast_File {
     // it found no declaration of, in an expression (spec 4.9), in the order
     // it looked, one use more than once maybe: a branch taken then or later
     // may change what it means, which check() looks at first
-    // (checker.cpp's check_decided_names), freeing the list.
+    // (checker.cpp's check_decided_names), freeing the list, and that of
+    // the conditions that failed, whose errors may be of such a name.
     Array<Decided_Name> decided_names;
+    Array<Failed_Condition> failed_conditions;
     s64 base_files;  // how many files were read when the decider was made, those outside every #if; a
                      // file numbered from here on was read by a branch's #load or #import, or by a file
                      // one of those read. 0 in a program with no top-level #if

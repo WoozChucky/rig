@@ -21093,6 +21093,8 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
         {"K :: N == \"a\";\n#if !K { }", "", "2:6", ""},
         // Each "'T' is not a type", of which a program keeps the first.
         {"T :: N;\n#if size_of(T) == 1 { }\n#if size_of(T) == 2 { }", "", "2:6", ""},
+        // One error in each of two instances.
+        {"Box :: struct (T: Type) { a: [N + \"a\"]T; }\n#if size_of(Box(u8)) == size_of(Box(u16)) { }", "", "2:31", ""},
         // Another mistake.
         {"#if Nope == N { }", "main.rig:2:5: unknown identifier 'Nope'\n", "2:13", ""},
         {"#if N == 3 && Nope { }", "", "2:5", "main.rig:2:15: unknown identifier 'Nope'\n"},
