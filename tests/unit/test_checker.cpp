@@ -17775,6 +17775,14 @@ TEST(modify_block_mistakes) {
     CHECK_STR(check_with_preload(&a, "S :: struct (T: Typ) #modify { return type_info(T).size == 8; } { a: T; }\n"
                                      "main :: () { x: S(int); y: S(1); }\n"),
               "1:17: unknown type 'Typ'\n");
+    // One whose own type is fine is a constant's: it's no type, and a local
+    // can't take its name.
+    CHECK_STR(check_with_preload(&a, "f :: ($N: int) #modify { N := 1; return N == 1; } { }\n"
+                                     "main :: () { f(3); }\n"),
+              "1:26: 'N' is already declared at test.rig:1:7\n");
+    CHECK_STR(check_with_preload(&a, "f :: ($N: int) #modify { return size_of(N) == 8; } { }\n"
+                                     "main :: () { f(3); }\n"),
+              "1:41: 'N' is not a type\n");
     {
         // A return of one value gets its message here, an empty string
         // whose bytes are somewhere, so lowering copies none from nowhere.

@@ -1490,8 +1490,8 @@
 //   default value, since each parameter after that needs one", at the '$')
 //   and using. A constant parameter's name in a type is "'N' is not a
 //   type", but one whose own type is a mistake, $T: Typo, said there, may
-//   have been meant as a type's: it says nothing more, nor does a type a
-//   call gives it.
+//   have been meant as a type's: it says nothing more, nor does a type
+//   given to it by a call checked after the signature.
 // - A call checks a $T: Type's argument as a type value (check_type_value)
 //   when it names a type, as a value otherwise: "argument 2 of 'get' must
 //   be a type, for '$T: Type'". A $N's converts to N's type as any
@@ -1767,9 +1767,11 @@
 //   check()'s pass over the bodies (check_generic_modify), a generic
 //   struct's after its own check. Its variables (Ast_Modify.vars) are the
 //   generic's type and constant parameters, in its order, at what declares
-//   them, a type one of type Type, a constant one of its constant's type;
-//   its body declares them in its scope (checker.cpp's check_body), so a
-//   local can't take their names there. Its body is checked with
+//   them, a type one of type Type, a constant one of its constant's type
+//   (none when its own check refused it: a guess then, Ast_Var.is_guess,
+//   whose use as a type says nothing and whose name a local may take); its
+//   body declares them in its scope (checker.cpp's check_body), so a local
+//   can't take the others' names there. Its body is checked with
 //   check_reached_body, then what it reaches walked (check_run.cpp's
 //   reach_modify), so a body it calls has no errors before it runs; a call
 //   of main there is "main is where the program starts; #modify can't call
