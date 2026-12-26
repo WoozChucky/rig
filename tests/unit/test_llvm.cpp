@@ -188,8 +188,8 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
     // `table` with a first value that isn't all zeros being 5 GB of the
     // file, as a constant is even when they are. It's reported at the largest
     // of them. Elsewhere than on Windows a zeroed variable takes no part in
-    // it: the linker says when one can't be reached. What the optimiser removes counts nowhere, and isn't where
-    // the error is.
+    // it: the linker says when one can't be reached. What the optimiser
+    // removes counts nowhere, and isn't where the error is.
     static const struct {
         const char *source;
         bool optimize;
@@ -202,6 +202,8 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
          1996488704, 2147483648, 4294967296, "2:1"},
         {"T :: struct { n: int; b: [5000000000]u8; }\nK :: T.{};\nmain :: () { i := 1; b := K.b[i]; }", false,
          1996488704, 2147483648, 4294967296, "2:1"},
+        {"T :: struct { n: int; b: [5000000000]u8; }\nV: []T = .[.{n = 1}];\nmain :: () { V[0].n = 2; }", false,
+         1996488704, 2147483648, 4294967296, "2:10"},
         {"table: [1996488705]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 0, "1:1"},
         {"a: [900000000]u8;\nb: [1100000000]u8;\nmain :: () { a[0] = 2; }", false, 1996488704, 0, 0, "2:1"},
         {"table: [1996488704]u8; main :: () { table[0] = 2; }", false, 0, 0, 0, ""},
