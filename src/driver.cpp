@@ -1026,19 +1026,21 @@ static bool outgrown(Arena *a, Ir_Module *m, Target t, String executable, bool l
 // executable (copy_libraries). Returns the exit code. Lowering's errors are
 // printed as diagnostics, and nothing is written; those of a program that
 // takes more memory than it can (llvm_emit_object, outgrown) are too, and
-// make no executable. The rest are said as "rig: error: ...", a copy that
-// failed with `workspace` before it, empty for rig build's program,
-// "workspace 'NAME': " for a workspace's, as a build program's workspaces
-// may each copy libraries. c->times gets LLVM's parts' times (Llvm_Times)
-// and linking's, the copies' included, added to choosing's, and says it was
-// lowered, and optimised when it was.
+// make no executable. The rest are said as "rig: error: ...", that of a
+// program too large only by its C objects' variables too, as it has no
+// place, and a copy that failed with `workspace` before it, empty for rig
+// build's program, "workspace 'NAME': " for a workspace's, as a build
+// program's workspaces may each copy libraries. c->times gets LLVM's parts'
+// times (Llvm_Times) and linking's, the copies' included, added to
+// choosing's, and says it was lowered, and optimised when it was.
 //
 // The executable's directory is made (make_executable_directory) once the
-// program has lowered, so a build with errors makes none, and before
-// `objects`, so one that can't be made ("rig: error: cannot create 'DIR':
-// MESSAGE", DIR being path_directory's) leaves nothing written; every file
-// written after it, the program, its PDB and the libraries' copies, has
-// its directory then.
+// program has lowered, so a build with errors found before then makes none
+// (that a program is too large is found after it), and before `objects`, so
+// one that can't be made ("rig: error: cannot create 'DIR': MESSAGE", DIR
+// being path_directory's) leaves nothing written; every file written after
+// it, the program, its PDB and the libraries' copies, has its directory
+// then.
 static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, String objects, String object,
                          Array<String> links, Array<Link_Library> libraries, String executable, String workspace) {
     // stdout is buffered when it's a pipe: what the #runs printed comes out
