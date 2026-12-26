@@ -21099,6 +21099,7 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
         {"f :: (a: [N + \"a\"]u8) { }\n#if f == null { }", "", "2:11", ""},
         // Each "'T' is not a type", of which a program keeps the first.
         {"T :: N;\n#if size_of(T) == 1 { }\n#if size_of(T) == 2 { }", "", "2:6", ""},
+        {"T :: N;\n#if size_of(T) == 1 { }\n#if size_of(S) == 1 { }\nS :: struct { a: T; }", "", "2:6", ""},
         // One error in each of two instances.
         {"Box :: struct (T: Type) { a: [N + \"a\"]T; }\n#if size_of(Box(u8)) == size_of(Box(u16)) { }", "", "2:31", ""},
         // Another mistake.
