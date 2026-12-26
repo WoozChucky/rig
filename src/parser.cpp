@@ -6849,7 +6849,8 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
 // too, and a #load, which may turn out to be one: the loader decides that (a
 // #load of a module's module.rig), and the checker reads it only then. A
 // #run and an #if take none: what an #if's branches declare took it as they
-// were read.
+// were read. A #load or an #import written in such a branch is marked so too
+// (Ast_Load.in_branch).
 static void take_visibility(Parser *p, Ast *decl) {
     switch (decl->kind) {
     case AST_PROC: {
@@ -6861,7 +6862,10 @@ static void take_visibility(Parser *p, Ast *decl) {
     case AST_CONST: ((Ast_Const *)decl)->visibility = p->visibility; break;
     case AST_STRUCT: ((Ast_Struct *)decl)->visibility = p->visibility; break;
     case AST_ENUM: ((Ast_Enum *)decl)->visibility = p->visibility; break;
-    case AST_LOAD: ((Ast_Load *)decl)->visibility = p->visibility; break;
+    case AST_LOAD:
+        ((Ast_Load *)decl)->visibility = p->visibility;
+        ((Ast_Load *)decl)->in_branch = p->branches > 0;
+        break;
     case AST_LIBRARY: ((Ast_Library *)decl)->visibility = p->visibility; break;
     default: break;
     }

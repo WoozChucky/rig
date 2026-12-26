@@ -1,0 +1,3 @@
+play: verbose, 2 channels, a frame of 4
+echo: stereo
+main: 2

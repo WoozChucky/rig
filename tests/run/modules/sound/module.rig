@@ -1,0 +1,13 @@
+// sound, a module of tests/run's project that if_in_a_branchs_module.rig
+// imports in a top-level #if's branch alone. Its #ifs, here and in
+// mixer.rig, read settings' names, which it imports for both files.
+#import "Basic";
+#import "settings";
+#import "echo";
+#load "mixer.rig";
+
+#if VERBOSE {
+    play :: () { print("play: verbose, {} channels, a frame of {}\n", CHANNELS, mixed()); echo(); }
+} else {
+    play :: () { print("play: quiet\n"); }
+}

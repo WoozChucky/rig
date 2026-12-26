@@ -882,8 +882,9 @@
 // - A top-level #if is decided before anything else is checked, by a
 //   decider (check_decider_new) the loader makes once every file outside
 //   every #if is read: a checker that knows those files' declarations, the
-//   base, and the predeclared names, nothing else. It decides each chain
-//   as decide_if does a body's, with the same two messages about the
+//   base, and the predeclared names, nothing else but the named imports that
+//   a file a branch read has of the base's modules (below). It decides each
+//   chain as decide_if does a body's, with the same two messages about the
 //   condition, and has two limits of its own. A name declared in a branch of
 //   a top-level #if read so far (any branch, taken or not, decided or not, at
 //   any depth), or in a file only a taken branch loads, once it's read,
@@ -895,7 +896,11 @@
 //   file's #scope_file one, is no name of the file's, and is unknown. A
 //   name in a file not read yet is unknown, as one declared nowhere is
 //   (unless a load or a condition has failed, or a block comment is never
-//   closed). A #run reached from a condition, one whose operand is a
+//   closed). A condition in a file a branch read uses the base's names too,
+//   as the #imports show them that such files of its scope have outside every
+//   #if, a named import's name with them (issue #442, checker.cpp's
+//   name_since_the_base); any other condition sees nothing of those files'
+//   #imports. A #run reached from a condition, one whose operand is a
 //   constant too, is "a top-level #if's condition can't run code while
 //   compiling, for now", at the #run, which then has no value
 //   (has_failed_run). A condition in a body has neither limit.
@@ -2100,8 +2105,9 @@ struct Checker;
 // A checker for deciding the top-level #ifs of `file` (spec 4.9), which the
 // loader makes once every file outside every #if is read: it knows those
 // files' declarations (the base: the procs and globals file has now) and the
-// predeclared names, and nothing else. It says nothing about them as it
-// declares them (check() does, later).
+// predeclared names, and nothing else but what it learns of the #imports in
+// the files the branches read (checker.cpp's name_since_the_base). It says
+// nothing about the base as it declares it (check() does, later).
 Checker *check_decider_new(Ast_File *file, Arena *a, Diagnostics *d);
 
 // Decides the chain `first` begins (a top-level #if): decide_if, in deciding
