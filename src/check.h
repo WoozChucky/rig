@@ -221,7 +221,8 @@ struct Checker {
     Ast *condition;              // a decider's: the condition it's working out, and the last name written
     Position condition_name;     // in it that was looked up (check_top_level_name)
     Array<s64> withdrawn_messages;  // the messages, by index, check()'s end withdraws: what a condition said
-                                    // of a name that means something else now (check_decided_names)
+                                    // of a name that means something else now, or the second message of an
+                                    // ambiguity looked up again (check_decided_names)
     s64 kept_messages;           // how many messages, from the first, check()'s end keeps, when a name a
                                  // decider read means something else now (check_decided_names); 0: all
     Type *type_info_type;        // Preload's Type_Info (spec 3.16): what type_info(T) points at; null
@@ -415,7 +416,9 @@ Ast *check_written_top_level(Checker *c, Ast_Type *written);
 // #scope_file, at PATH:L:C" (its first in load order) or "; it's a named
 // import, at PATH:L:C". Nothing for a failed import, said already, nor for
 // a name nothing hides in a module that lacks declarations of its own,
-// which may be one of those (lost_declarations).
+// which may be one of those (lost_declarations). In a decider, a public
+// name that one of the module's own #ifs declares is told as
+// check_in_a_branch tells it instead.
 void report_not_public(Checker *c, Ast_Load *module, String name, Position at);
 
 // "'J' is a module, not a value; name one of its declarations, as in

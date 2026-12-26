@@ -67,8 +67,10 @@
 
 - **Programs that main accepts and this refuses** are those of fact 3, where the built-in type's name was read by a condition and a branch taken gives the file a constant, a procedure, a variable or a named import of it. Two kinds had one answer all the same: a condition that doesn't depend on it, `u8 == u8`, and a program that never uses the name again. 4.9 has the same limit for an import's name.
 - **One kind the spec allows in words today**, a file only a branch reads that sees `u8` through its own `#import`: refused too (the first point of Settled).
-- **A constant an earlier condition worked out** keeps that condition's error: in `#if K == 3 { } #if K { }` with `K :: N;`, `K` isn't worked out again, so nothing ties the second error to `N`. So does an alias's `'T' is not a type` said first in a struct that a later condition reached.
-- **An error of a value that has two names** goes when either changed: `'&&' needs bools` of `N && u16 != s8`, both imports' ints. It's back when the first is fixed.
+- **A constant worked out already**, by an earlier condition or earlier in the same one, keeps the later error: in `#if K == 3 { } #if K { }` with `K :: N;`, or `#if K == true || K == false { }`, `K` isn't worked out again, so nothing ties the second error to `N`. So does an alias's `'T' is not a type` said first in a struct that a later condition reached.
+- **A name reached through two declarations** keeps the error said in the one between, as on main: `K :: N; J :: K == true; #if J { }` says `N`'s error and `mismatched types 'int' and 'bool' for '=='` in `J`. So does `S :: struct { a: [K]u8; }` with `K :: Text;`, in `#if size_of(S) == 1 { }`.
+- **An error said at a declaration's name** stays, since it's of no value in it: `'S' contains itself`, another mistake, but also `'S' is too big` when it's `N` that made it so.
+- **An error of a value that has two names** goes when either changed: `'&&' needs bools` of `N && u16 != s8`, both imports' ints. So does one of a constant or a type the name is in: `mismatched types 'E' and 'int' for '=='` of `E.A == 4`, with `E :: enum { A :: N; }`. It's back when the first is fixed.
 - **An ambiguity that a branch then settles** by declaring the name keeps the order the files were read in. The error is true.
 - **`u8 :: 3;` of two plain imports** still gives `'u8' is a type, not a value` beside `'u8' is both ...` where it's read alone, in conditions and bodies, as on main.
 
@@ -77,7 +79,7 @@
 1. **A condition that reads `u8` as a value and isn't noted.** `check_lookup` is the only caller that turns "found nowhere" into the type.
 2. **No failure without a message.** A message is withdrawn only for a name found to have changed, and that is said, or was: at another use, as a syntax error of its new declaration, or as an ambiguity.
 3. **`withdrawn_messages` are indices** into `Diagnostics.messages`, which `withdraw_repeated_not_a_type` cuts at `kept_messages` before anything else (#451). An index past the end is a message that's gone already. **They're withdrawn after the notes** (`'T' is not a type`), not before. #451 keeps one note of an alias's, the first, and withdraws the others as its repeats. When that one is a condition's and goes for a name that changed, its repeats, the same mistake, have gone with it. Every one of them is about a name whose error is said.
-4. **`said`'s keys are addresses of types and declarations** copied into the arena: the table keeps the key's bytes by pointer.
+4. **`said`'s keys** are the addresses of declarations, whose bytes are the notes' own, and built-in types' names, as `float` and `float32` are one type: the table keeps the key's bytes by pointer, and is freed before the notes.
 
 ### Task 1: A built-in type's name in a condition (#449)
 
@@ -108,6 +110,7 @@
 | `#if true { #import "sound"; }` [`u8 :: 3;`⏎`#if u8 != s8 { }`] | the same |
 | `#if true { u8 :: 3 4; }`⏎`#if u8 != s8 { }` | `1:20: expected ';', found integer literal` |
 | `#if true { u8 :: s16; }` or `{ u8 :: struct { } }`⏎`#if u8 != s8 { }` | `1:12: 'u8' is a built-in type` |
+| `#if true { float :: 3; float32 :: 4; }`⏎`#if float == float32 { }` | `2:5: 'float' is declared` IN, `2:14: 'float32' is declared` IN |
 
 And the programs where the name means one thing, each `P` followed by `#if C { ZERO :: 0; } else { ZERO :: 1; }` on line 2 and `f :: () { n := 1 / (ZERO + cast(int) !(C)); }` on line 3, so that `main.rig:3:18: division by zero` is the one error when the condition and the body agree on true:
 
@@ -187,8 +190,8 @@ static bool written_in_a_branch(Checker *c, Ast *decl) {
 
 ```cpp
         Decided_Name *read = &(*names)[i];
-        const void *meant = read->decl ? (const void *)read->decl : type_from_name(read->name);
-        if (table_get(&said, pointer_key(&meant))) continue;
+        String meant = read->decl ? pointer_key((const void *const *)&read->decl) : read->name;
+        if (table_get(&said, meant)) continue;
         Ast *now = check_top_level_name(c, read->name, read->at);
         if (now ? now == read->decl : !check_said_ambiguous(c, read->at)) continue;
         if (now) {
@@ -197,12 +200,12 @@ static bool written_in_a_branch(Checker *c, Ast *decl) {
             if (is_broken_entry(now)) continue;
             say_in_a_branch(c, read->name, read->at, now, !read->decl && !written_in_a_branch(c, now));
         }
-        table_put(&said, string_copy(c->arena, pointer_key(&meant)), true);
+        table_put(&said, meant, true);
 ```
 
 - [ ] **Step 4: The comments** that say a built-in type's name means the type whatever a branch declares: `Decided_Name`'s and `decided_names`' in `ast.h`, `report_undeclared`'s, `name_since_the_base`'s, `check_lookup`'s, `check_decided_names`', and the paragraph on issue #436 in `checker.h`.
 
-- [ ] **Step 5: The spec**, 4.9, "What a condition may use". The bracket "(but not one named as a built-in type, `u8`, which means the type)" becomes "(but not one named as a built-in type, `u8`: below)". After "must mean the same once every `#if` is decided." comes "So must a built-in type's name in an expression, `u8 == T`: it means the type when the file sees no constant of that name outside every `#if` (section 3.1), whatever a branch not taken declares." "would hide the import's (section 2.14): that too is" becomes "would hide the import's (section 2.14), or the type: that too is", and to the messages in brackets it adds ", or, for a `u8` that a branch's `#import` shows, or one in a file only a branch read, `is imported by an #import in a top-level #if`".
+- [ ] **Step 5: The spec**, 4.9, "What a condition may use". The bracket "(but not one named as a built-in type, `u8`, which means the type)" becomes "(but not one named as a built-in type, `u8`: below)". After "must mean the same once every `#if` is decided." comes "So must a built-in type's name in an expression, `u8 == T`: it means the type when the file sees no declaration of that name outside every `#if` (section 5.20), whatever a branch not taken declares." "would hide the import's (section 2.14): that too is" becomes "would hide the import's (section 2.14), or the type: that too is", and to the messages in brackets it adds ", or, for a `u8` that a branch's `#import` shows, or one in a file only a branch read, `is imported by an #import in a top-level #if`".
 
 - [ ] **Step 6: Run both, then `bin/unit-tests condition`.** All pass.
 
@@ -227,10 +230,13 @@ It needs Task 1's `within` and `note_decided_name`.
 | `#if N { }`⏎`#if !N { }`⏎`#if N == true { }` | `2:5` | |
 | `K :: N;`⏎`#if K { }`, and `K :: N == "a";`⏎`#if !K { }` | `2:6` | |
 | `T :: N;`⏎`#if size_of(T) == 1 { }`⏎`#if size_of(T) == 2 { }` | `2:6` | |
+| `Box :: struct (T: Type) { a: [N + "a"]T; }`⏎`#if size_of(Box(u8)) == size_of(Box(u16)) { }` | `2:31` | |
 | `#if Nope == N { }` | `2:13` | `2:5: unknown identifier 'Nope'` |
 | `#if N == 3 && Nope { }` | `2:5` | `2:15: unknown identifier 'Nope'` |
 | `#if N == 3 { }`⏎`#if M { }` | `2:5` | `3:5: the condition of '#if' must be a bool, not 'int'` |
 | `S :: struct { a: Nope; }`⏎`#if N && size_of(S) == 1 { }` | `3:5` | `2:18: unknown type 'Nope'` |
+| `S :: struct { a: [N]u8; b: S; }`⏎`#if size_of(S) == 1 { }` | `2:19` | `2:1: 'S' contains itself; it can hold a pointer to itself, *S` |
+| `S :: struct { k: *[C + N]S; }`⏎`C :: cast(int) (S.{}.k == null);`⏎`#if S.{}.k == null { }` | `2:24` | `2:15: 'k' is defined in terms of itself` |
 | `#import "own";`⏎`#if N { }` | `3:5` | `modules/own/module.rig:2:5: the condition of '#if' must be a bool, not 'int'` |
 
 And whole programs:
@@ -245,58 +251,64 @@ And whole programs:
 
 - [ ] **Step 2: Run it.** The first table's rows without a "beside" say the condition's error too, from main's `must be a bool, not 'int'` to `mismatched types 'int' and 'bool' for '=='` and `'T' is not a type`.
 
-- [ ] **Step 3: The fields.** `Decided_Name` gains `Position used;` (the name in the condition itself that reached this one) and `s64 message;` (the error a failed condition said of a value the name is part of, -1 for none). `Checker` gains `Ast *condition;`, `Position condition_name;` and `Array<s64> withdrawn_messages;`, freed in `free_checker_fields`. `note_decided_name` adds `{name, at, decl, c->condition_name, -1}`. `check_top_level_name` begins with:
+- [ ] **Step 3: The fields.** `Decided_Name` gains `Position used;` (the name in the condition itself that reached this one) and `bool changed;` (it means something else now). `Ast_File` gains `Array<Failed_Condition> failed_conditions;`: each condition that failed, with the names noted on the way and its errors, as indices. `Checker` gains `Ast *condition;`, `Position condition_name;` and `Array<s64> withdrawn_messages;`, freed in `free_checker_fields`. `note_decided_name` adds `{name, at, decl, c->condition_name, false}`. `check_top_level_name` begins with:
 
 ```cpp
     if (c->condition && within(c, at, c->condition->start, c->condition->span_end)) c->condition_name = at;
 ```
 
-- [ ] **Step 4: Tie the errors to the names**, before `decide_if`:
+- [ ] **Step 4: Find the errors of a changed name**, before `decide_if`. It's done at the end, only for a condition one of whose names changed: done as each condition fails, a program refused for another reason paid for it, 11 s instead of 0.4 for one struct of 10,000 fields with an error each.
 
 ```cpp
-// The node at a position (Ast.pos), looked for in a tree.
+// The node at a position (Ast.pos), looked for in a tree, in the nodes whose
+// range holds it. No declaration, which is at its name: what's said there,
+// "'S' contains itself", is of no value written in it.
 struct Node_At {
+    Checker *c;
     Position at;
     Ast *found;
 };
 
 static void find_node_at(Ast *node, void *data) {
     Node_At *place = (Node_At *)data;
+    if (!within(place->c, place->at, node->start, node->span_end)) return;
     Position at = node->pos;
-    if (at.file == place->at.file && at.line == place->at.line && at.col == place->at.col) place->found = node;
+    Ast_Kind k = node->kind;
+    bool declares = k == AST_PROC || k == AST_PARAM || k == AST_VAR || k == AST_CONST || k == AST_STRUCT ||
+                    k == AST_FIELD || k == AST_ENUM;
+    if (!declares && at.line == place->at.line && at.col == place->at.col) place->found = node;
     ast_each_child(node, find_node_at, data);
 }
 
-// After a decider's `condition` failed, with the errors from the `said`th
-// on: gives each name noted on the way, from the `noted`th on, the error
-// said of a value the name is part of (Decided_Name.message), which goes if
-// the name turns out to mean something else (check_decided_names). Any
-// other error of the condition is another mistake's. The error's value is
-// its range (Diagnostic.end), or, for one at an operator, a call's '(' or a
-// member's name, the range of the node there, in the condition or in the
+// Withdraws the errors of a condition that failed that are said of a value
+// a name that means something else now is part of (Decided_Name.changed).
+// Any other error of the condition is another mistake's. The error's value
+// is its range (Diagnostic.end), or, for one at an operator, a call's '(' or
+// a member's name, the range of the node there, in the condition or in the
 // declaration it reached; a name read through a constant or a type counts
-// where the condition names that too (Decided_Name.used).
-static void note_failed_condition(Checker *c, Ast *condition, s64 noted, s64 said) {
+// where the condition names that too (Decided_Name.used). Done only once a
+// name changed: looking for the nodes of thousands of errors takes long.
+static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
     Array<Decided_Name> *names = &c->file->decided_names;
     Array<Ast *> *globals = &c->file->globals;
-    for (s64 m = said; m < c->diag->messages.count && noted < names->count; m++) {
+    s64 first = failed->noted;
+    while (first < failed->noted_end && !(*names)[first].changed) first++;
+    for (s64 m = failed->said; m < failed->said_end && first < failed->noted_end; m++) {
         Position start = c->diag->messages[m].pos, end = c->diag->messages[m].end;
         if (end.line == 0) {
-            Node_At place = {start, nullptr};
-            find_node_at(condition, &place);
-            for (s64 i = 0; i < globals->count && !place.found; i++) {
-                Ast *decl = (*globals)[i];
-                if (within(c, start, decl->start, decl->span_end)) find_node_at(decl, &place);
-            }
+            Node_At place = {c, start, nullptr};
+            find_node_at(failed->condition, &place);
+            for (s64 i = 0; i < globals->count && !place.found; i++) find_node_at((*globals)[i], &place);
             if (!place.found) continue;
             start = place.found->start;
             end = place.found->span_end;
         }
-        for (s64 i = noted; i < names->count; i++) {
+        bool part = false;
+        for (s64 i = first; i < failed->noted_end && !part; i++) {
             Decided_Name *name = &(*names)[i];
-            bool part = within(c, name->at, start, end) || within(c, name->used, start, end);
-            if (part && name->message < 0) name->message = m;
+            part = name->changed && (within(c, name->at, start, end) || within(c, name->used, start, end));
         }
+        if (part) array_add(&c->withdrawn_messages, m);
     }
 }
 ```
@@ -307,7 +319,10 @@ In `decide_if`, around the condition's check:
         s64 noted = c->file->decided_names.count, said = c->diag->messages.count;
         if (c->deciding) c->condition = arm->condition;
         if (!check_if_condition(c, arm->condition)) {
-            if (c->deciding) note_failed_condition(c, arm->condition, noted, said);
+            if (c->deciding) {
+                array_add(&c->file->failed_conditions, {arm->condition, noted, c->file->decided_names.count, said,
+                                                        c->diag->messages.count});
+            }
 ```
 
 - [ ] **Step 5: Withdraw them.** In `check_decided_names` every use is looked at now, not only the first that changed, so the `said` test moves down:
@@ -316,9 +331,9 @@ In `decide_if`, around the condition's check:
         s64 before = c->diag->messages.count;
         Ast *now = check_top_level_name(c, read->name, read->at);
         // ... Task 1's tests of a name that didn't change, of the import's own scope and of an alias
-        if (read->message >= 0) array_add(&c->withdrawn_messages, read->message);
+        read->changed = true;
         if (now && is_broken_entry(now)) continue;
-        if (table_get(&said, pointer_key(&meant))) {
+        if (table_get(&said, meant)) {
             // Two imports' name is told at each use looked up: once here.
             if (before < c->diag->messages.count) array_add(&c->withdrawn_messages, before);
             continue;
@@ -326,12 +341,19 @@ In `decide_if`, around the condition's check:
         if (now) say_in_a_branch(c, read->name, read->at, now, !read->decl && !written_in_a_branch(c, now));
 ```
 
+after the loop, before the lists are freed:
+
+```cpp
+    Array<Failed_Condition> *failed = &c->file->failed_conditions;
+    for (s64 i = 0; i < failed->count; i++) withdraw_failed_condition(c, &(*failed)[i]);
+```
+
 and in `withdraw_repeated_not_a_type`, after the loop over the notes:
 
 ```cpp
-    // What a condition said of a name that means something else now; after
-    // the notes, so one that repeats such a note goes with it. Those from
-    // kept_messages on are gone already.
+    // What a condition said of a name that means something else now, and an
+    // ambiguity's second message; after the notes, so one that repeats such
+    // a note goes with it. Those from kept_messages on are gone already.
     for (s64 i = 0; i < c->withdrawn_messages.count; i++) {
         s64 m = c->withdrawn_messages[i];
         if (m < d->messages.count) withdraw[m] = true;
@@ -366,6 +388,7 @@ With `C :: #import "config";` on line 1:
 | `#if size_of(C.Byte) == 1 { }`, `#if size_of(C.Box(int)) == 8 { }` | `2:15: 'Byte' is declared` IN, `2:15: 'Box' is declared` IN |
 | `#if C.HID { }`, `#if C.J { }`, `#if C.NONE { }` | `2:7: 'HID' isn't one of config's public names`, and so on |
 | `#if C.OWN { }` | `2:7: 'OWN' isn't one of config's public names; it's #scope_module, at DIR/modules/config/module.rig:4:1` |
+| `#if true { NONE :: true; }`⏎`#if C.NONE { }` | `3:7: 'NONE' isn't one of config's public names` |
 | `f :: () { x := C.GIVEN; }` | `2:18: 'GIVEN' isn't one of config's public names` |
 
 - [ ] **Step 2: Run it.** Main says `'C' is imported by an #import` IN and `'C' is declared` IN in the first table, and `isn't one of config's public names` of `GIVEN`, `Byte` and `Box`.
@@ -402,7 +425,7 @@ and `report_not_public`, before it asks `lost_declarations`:
 - Modify: `src/ast.h` (`Decided_Name`), `src/checker.cpp` (`note_decided_name`, `the_import_that_has`, `check_decided_names`)
 - Test: `tests/unit/test_checker.cpp`
 
-It needs Task 2's `message` and `withdrawn_messages`.
+It needs Task 2's `withdrawn_messages`.
 
 - [ ] **Step 1: Write the test**, `a_condition_names_two_modules_in_load_order`. Module `m` is `DEBUG :: true;`⏎`N :: 3;`, `n` is `DEBUG :: false;`. BOTH is `'DEBUG' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import "m";`.
 
@@ -410,26 +433,27 @@ It needs Task 2's `message` and `withdrawn_messages`.
 |---|---|
 | `#if true { #import "m"; }`⏎`#if DEBUG { }`⏎`#import "n";`⏎`#import "m";`⏎`main :: () { x := DEBUG; y : int = "a"; }` | `2:5: BOTH`, `5:19: BOTH`, `5:36: a value of type 'string' doesn't convert to 'int' implicitly` |
 | `#if true { #import "m"; N :: true; }`⏎`#if N { }`⏎`#if DEBUG { }`⏎`#import "n";`⏎`#import "m";` | `2:5: 'N' is declared` IN, `3:5: BOTH` |
+| `#import "m"; #import "n";`⏎`#if DEBUG { }`⏎`#if true { DEBUG :: true; }` | `2:5: BOTH` |
 
 - [ ] **Step 2: Run it.** At `2:5` main says n's, then m's, `as in N :: #import "n";`.
 
-- [ ] **Step 3: The code.** `Decided_Name` gains `bool ambiguous;`, false from `note_decided_name`. In `the_import_that_has`, before `say_ambiguous`:
+- [ ] **Step 3: The code.** `Decided_Name` gains `s64 ambiguous;`, before `changed`: the message that says two imports have it, -1 from `note_decided_name`. In `the_import_that_has`, before `say_ambiguous`:
 
 ```cpp
         // Said again at the end, in load order (check_decided_names).
         if (c->deciding && !check_said_ambiguous(c, at)) {
-            array_add(&c->file->decided_names, {name, at, nullptr, at, c->diag->messages.count, true});
+            array_add(&c->file->decided_names, {name, at, nullptr, at, c->diag->messages.count, false});
         }
 ```
 
 In `check_decided_names`, right after the lookup:
 
 ```cpp
-        if (read->ambiguous) {
+        if (read->ambiguous >= 0) {
             // Said by a decider, in the order the files were read: it says
             // what was said now, in load order (issue #444).
             if (before < c->diag->messages.count) {
-                c->diag->messages[read->message].message = c->diag->messages[before].message;
+                c->diag->messages[read->ambiguous].message = c->diag->messages[before].message;
                 array_add(&c->withdrawn_messages, before);
             }
             continue;

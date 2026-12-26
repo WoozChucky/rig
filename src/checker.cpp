@@ -6842,8 +6842,8 @@ bool check_in_a_branch(Checker *c, String name, Position at, s32 module) {
 // or, in an expression, took for a built-in type's (Ast_File.decided_names).
 // A decider knows only what's outside every top-level #if, so a branch taken
 // may have declared a name an import had, which hides the import's, or
-// imported a second module that has it; or given the program a constant
-// called u8, which u8 in an expression means then (spec 3.1, issue #449).
+// imported a second module that has it; or given the program a declaration
+// called u8, which u8 in an expression means then (spec 5.20, issue #449).
 // The #if, and the types and constants its condition reached, were then
 // worked out with one meaning, and the rest of the program would be with
 // another (issue #436). That is what check_in_a_branch says of a name found
@@ -6984,9 +6984,10 @@ static Ast_Const *follow_alias(Checker *c, Ast_Const *k, Ast_Const **alias) {
 // Checker.kept_messages on, whatever it says, is withdrawn before them, so
 // no note goes because of one, when a name that decided a top-level #if
 // means something else now: the program they're about isn't the one written
-// (check_decided_names). Frees the list. Returns how many notes it withdrew
-// were said before check() began, index < said_before: a decider's, which
-// check()'s return leaves out.
+// (check_decided_names). After the notes go Checker.withdrawn_messages, the
+// conditions' errors about such a name among them. Frees the list. Returns
+// how many of the messages it withdrew were said before check() began, index
+// < said_before: a decider's, which check()'s return leaves out.
 static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     Ast_File *file = c->file;
     Diagnostics *d = c->diag;
@@ -7046,9 +7047,9 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
         withdraw[sooner ? *kept : message] = true;
         if (sooner) *kept = message;
     }
-    // What a condition said of a name that means something else now; after
-    // the notes, so one that repeats such a note goes with it. Those from
-    // kept_messages on are gone already.
+    // What a condition said of a name that means something else now, and an
+    // ambiguity's second message; after the notes, so one that repeats such
+    // a note goes with it. Those from kept_messages on are gone already.
     for (s64 i = 0; i < c->withdrawn_messages.count; i++) {
         s64 m = c->withdrawn_messages[i];
         if (m < d->messages.count) withdraw[m] = true;
@@ -7323,9 +7324,10 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // Last, the notes that repeat a constant's own mistake, or an alias's
     // first note, are withdrawn, the ones a decider said too: its notes
     // wait for this. So is all that was said after a name that decided a
-    // top-level #if was found to mean something else (check_decided_names).
-    // A note the decider said was counted in errors_before, so it's added
-    // back: check() says whether it said an error of its own.
+    // top-level #if was found to mean something else (check_decided_names),
+    // and what the conditions said of such a name. A message the decider
+    // said was counted in errors_before, so it's added back: check() says
+    // whether it said an error of its own.
     s64 withdrawn_before = withdraw_repeated_not_a_type(&c, said_before);
     d->at_exit = nullptr;
     d->at_exit_data = nullptr;

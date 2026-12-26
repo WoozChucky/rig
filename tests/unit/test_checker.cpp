@@ -20747,8 +20747,8 @@ TEST(a_branch_declares_what_no_condition_read) {
     arena_free(&a);
 }
 
-// A program of modules/m, read outside every #if, and a module or a file a
-// branch reads, for the three tests below: modules/sound/module.rig,
+// A program, most often of modules/m, read outside every #if, and a module
+// or a file a branch may read, for the tests below: modules/sound/module.rig,
 // part.rig beside it and x.rig, each empty when null, main.rig, and what
 // checking it says.
 struct Branch_Read_Case {
