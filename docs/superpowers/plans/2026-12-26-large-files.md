@@ -173,7 +173,7 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
 - [ ] **Step 1: the test.** `a_body_after_one_never_closed_reads_the_same`, before `recovery_keeps_the_globals_after_a_body_never_closed`: five bodies (three closed, one of them with a `"}"` in a string and one with a line left of its `if`'s statements; an `if` that lacks its `}`; a nested one) give the errors they give alone after one body never closed, and after two. It passes on main.
 - [ ] **Step 2: the code.** In `never_closed`, the loop runs only while `!p->closes`. After it, `closes_to_come(p) > 0`, asked with `p->next` at the token after the `{`, says whether it's closed; `p->next` is put back.
 - [ ] **Step 3:** `bin/unit-tests never_closed` passes.
-- [ ] **Step 4: both suites,** debug and release on Windows, debug on Linux: 0 failed. No file under tests changes but the three unit test files. The prototype: 2,304 unit tests and 3,942 of run-tests on Windows, in debug and in release, and 2,288 and 3,913 on Linux; the third test of Task 4 makes each count of unit tests one more.
+- [ ] **Step 4: both suites,** debug and release on Windows, debug on Linux: 0 failed. No file under tests changes but the three unit test files. The prototype: 2,304 unit tests and 3,942 of run-tests on Windows, in debug and in release, and 2,288 and 3,913 on Linux; the third test of Task 4 makes each count of unit tests one more, and so does #454's, merged since.
 - [ ] **Step 5: compare with main** (see below), then **commit.**
 
 ## What the comparison gave (release builds, prototype and main both at 7bd4465d)
