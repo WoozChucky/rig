@@ -497,12 +497,11 @@ static bool constant_arguments(Checker *c, Ast_Struct *generic, Ast_Type *writte
 // gives it one argument per parameter, none of them refused here, as a use
 // binds the arguments of no other (check_struct_instance).
 static bool at_generic_instance(Generic_Type_Check *check, Ast_Type *written) {
+    if (is_mistyped(check->declared, parameter_name(written))) return false;
     Checker *c = check->c;
     s64 errors = c->diag->error_count;
     bool arguments = false;
-    if (is_mistyped(check->declared, parameter_name(written))) {
-        check->said = true;
-    } else if (is_constant_parameter(check->declared, parameter_name(written))) {
+    if (is_constant_parameter(check->declared, parameter_name(written))) {
         diag_error(c->diag, written->pos, "'" STR_FMT "' is not a type", STR_ARG(written->name));
     } else if (is_type_parameter(check->declared, parameter_name(written)) && !type_from_name(written->name)) {
         diag_error(c->diag, written->pos, "'" STR_FMT "' isn't generic, so it takes no arguments",
@@ -560,10 +559,7 @@ static bool at_generic_type_name(void *data, Ast *name, Name_Place place) {
     if (name->kind != AST_TYPE_NAME) return true;
     Ast_Type *written = (Ast_Type *)name;
     if (is_type_parameter(check->declared, parameter_name(written))) return true;
-    if (is_mistyped(check->declared, parameter_name(written))) {
-        check->said = true;
-        return true;
-    }
+    if (is_mistyped(check->declared, parameter_name(written))) return true;
     if (is_constant_parameter(check->declared, parameter_name(written))) {
         // A $N, a second $ of its name, is that mistake, said already
         // (check_signature_names).
@@ -847,8 +843,7 @@ static void check_baked_parameter(Checker *c, Ast_Proc *generic, s64 index, Arra
     if (!takes_a_type(param)) {
         if (used_before_its_dollar(c, generic, index, declared)) return;  // that mistake, said
         if (is_mistyped(declared, parameter_name(written))) {
-            generic->had_errors = true;  // $U: T, T's own type a mistake: said there
-            param->is_mistyped = true;
+            param->is_mistyped = true;  // $U: T, T's own type a mistake: said there
             return;
         }
         bool named = written->kind == AST_TYPE_NAME && !is_type_parameter(declared, parameter_name(written)) &&
