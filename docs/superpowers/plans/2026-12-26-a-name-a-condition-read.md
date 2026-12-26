@@ -10,7 +10,7 @@
 
 **Spec:** `docs/rig-spec.md` 2.14, 4.9.
 
-**Prototype:** the whole change, tests and spec included, was built against main at 75aa601a and gave the results below. It isn't in the repository. The code here is the prototype's, copied.
+**Prototype:** the whole change, tests and spec included, was built against main at 75aa601a and gave the results below. It applies to 307b456a (#439) as it is, and passes there too. It isn't in the repository. The code here is the prototype's, copied.
 
 ## Global Constraints
 
@@ -19,7 +19,7 @@
 - One mistake gives one error, and a build never succeeds after a mistake with no error.
 - Comments are full sentences, wrapped like their neighbours. No expected output depends on the system.
 
-## Facts (main at 75aa601a)
+## Facts (main at 75aa601a; 1, 4, 7, 8's `rig check` and 10 hold at 307b456a too)
 
 1. **The issue reproduces, and not only for types.** With a module's `LEVEL :: 2;` and `K :: LEVEL + 1; #if K == 3 { LEVEL :: 7; }`, `K` prints 3 and `LEVEL` 7. A later `#if`'s branch, another file's, and an `#if` of the second module's own do the same.
 2. **Why.** The conditions are worked out by a checker of its own (`check_decider_new`) that knows only what's outside every `#if`. The constants, layouts and enums it works out stay on the tree. `check()` then declares the names anew, with the branches', and doesn't redo what is worked out.
@@ -46,7 +46,7 @@
 
    Two builds checked the rule. The prototype, with *every* lookup of the deciding noted (each place of fact 4, `M.x`'s and the silent ones too) and looked up again at the end, found no change in a program that passes. Main with the same check found a change in exactly the 3,061. In 3,000 more programs, an untrusted `rig lsp-check` said what `rig check` says.
 7. **The one that differs** has `X :: #import "E";` in a branch, `X :: u8;` outside, and `enum X` read by the condition. Main says `'X' is a module, not a type` twice, of the enum and of another use, and that `X` is declared twice. The enum's is no longer said: a decider's answer isn't looked at again (Task 2).
-8. **Every tracked `.rig` file** (1,033: all but the two that loop on purpose) gives the same output with `rig check` and an untrusted `rig lsp-check`. So do the 13 files of the `rig-json` module, and its tests.
+8. **Every tracked `.rig` file** (1,033, and 1,034 at 307b456a: all but the two that loop on purpose) gives the same output with `rig check` and an untrusted `rig lsp-check`. So do the 13 files of the `rig-json` module, and its tests.
 9. **Time**, `rig check`, release build, medians of 15 in seconds:
 
    | Input | Main | Prototype |
@@ -58,6 +58,7 @@
    | 10,000 `#if`s, each on a constant of one of 40 imports | 0.047 | 0.056 |
 
    The last is the worst found: each name is looked for in all 40 modules, once more than on main. 1 microsecond a name.
+10. **A branch's declaration with a syntax error says nothing on top of its own.** Written as in C (`struct Byte {`, `int Byte = 5;`, `Byte x = 5;`, `typedef struct { } Byte;`), its names are guesses (`Ast_Proc.is_guess`, more of them since #439), and a guess gives way to an import's in `check_top_level_name`: the name still means what it did. Any other (`Byte :: 3 4;`) is a broken entry, which `check_decided_names` passes over. 11 programs tried, `rig check` and `rig lsp-check` with compile-time code on and off saying the same.
 
 ## Decisions
 
@@ -75,7 +76,7 @@
   - the condition reached the name, but its answer doesn't depend on it: `#if size_of(*Byte) == 8 { Byte :: u16; }`, or a generic struct's field `p: *Byte`. Main refuses the same line when the import isn't there. A plain struct's `p: *Byte` isn't reached for its size, and stays fine.
   - the branch declares the same meaning: `Byte :: Q.Byte;` with `Q` the same module, or a second module with the same alias. A constant's or type's equality would be a rule of its own, for a program that gains nothing by the line.
 - **Other mistakes wait.** Independent errors that `check()` would say show once this one is fixed (Decision 5).
-- **A program with a circle, or a condition's other error, may give this one beside it.** Both are true.
+- **A program with a circle, or a condition's other error, may give this one beside it.** Both are true. So may a branch that imports a second module whose `Byte` has a syntax error: it's told both, as a use of `Byte` is on main.
 
 ## Review Focus
 
@@ -83,7 +84,7 @@
 2. **No failure without a message.** `kept_messages` is set only right after a message is said, and to a count over 0.
 3. **`base_files` is now `Ast_File`'s**, as `check()`'s checker needs it for the message's `#load` and `#import` variants. It is set only when a decider is made. `reached_through` is called only after one.
 4. **`decided_names` is freed by `check()`.** Nothing reads it after.
-5. **#427 changes `src/checker.cpp` too**, in other functions. Apply the edits by the text around them, not by line.
+5. **#439 (issue #427) changed `src/checker.cpp` and `src/ast.h`** since the prototype, in other functions. Apply the edits by the text around them, not by line.
 
 ---
 
@@ -441,8 +442,8 @@ tests/errors/if_changes_a_name_it_read.rig:10:17: error: 'PI' is declared in a t
 //   and it runs no code: the branches were picked on another meaning.
 ```
 
-- [ ] **Step 5: Both full suites**, on Windows in debug and release and on Linux in debug. Expected on Windows: `2273 passed, 0 failed, 1 skipped` and `3914 passed, 0 failed, 5 skipped`. On Linux: `2257 passed, 0 failed` and `3885 passed, 0 failed, 6 skipped`. These are for main at 75aa601a; what lands before adds its own.
-- [ ] **Step 6: Compare with main** over every tracked `.rig` file but the new one, with `rig check` and an untrusted `rig lsp-check`: no file differs. Commit: `A test and the spec for a name a condition read`.
+- [ ] **Step 5: Both full suites**, on Windows in debug and release and on Linux in debug. Expected on Windows: `2283 passed, 0 failed, 1 skipped` and `3919 passed, 0 failed, 5 skipped`. On Linux: `2267 passed, 0 failed` and `3890 passed, 0 failed, 6 skipped`. These are for main at 307b456a; what lands before adds its own.
+- [ ] **Step 6: Compare with main** over every tracked `.rig` file but the new one, with `rig check` and an untrusted `rig lsp-check`: no file differs. Run each build in its own checkout, as each finds its own `modules`; `tests/raylib/colors.rig` differs where only one checkout has raylib's library. Commit: `A test and the spec for a name a condition read`.
 
 ## Release note
 
@@ -459,4 +460,4 @@ Label: `bug`.
 ## Settled
 
 1. **The two kinds of program under Limits are refused.** Spec 4.9 forbids both already, and main refuses the first when there is no import. The release note says so, as they build today.
-2. **The plan was written before #439 was merged.** The prototype applies to main at 307b456a as it is; the suites' counts below grow by what #439 added.
+2. **The plan was written before #439 was merged.** The prototype applies to main at 307b456a as it is, and the suites' counts in Task 3 are for it there.
