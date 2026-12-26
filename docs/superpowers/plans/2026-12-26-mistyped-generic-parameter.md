@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - No message is new or reworded, and a program that builds today isn't touched.
-- An error may go only when the parameter's own type was said to be a mistake, or a lost file may declare it.
+- An error may go only when the parameter's own type was said to be a mistake, or a lost file may declare it. One exception, at a call only: `'int' is a type, not a value` also goes when the parameter has no type because it was refused for another reason, said there (see Limits).
 - `$T: int` with `T` used as a type keeps its `'T' is not a type`: that is the mistake.
 - Commit summaries are at most 72 characters; no AI attribution.
 
@@ -21,7 +21,8 @@
 
 1. `f :: ($T: Typ, a: T) { }` crashes `rig lsp-check` (0xC0000005 on Windows, 139 on Linux), and so does any use of `T` as a type in the body, a result or a local. It's the state of a file while `$T: Type` is being typed, so an editor loses its messages, hover and completion until the word is complete. `rig check` makes no shadows and doesn't crash.
 2. `rig check` gives follow-on errors for the same mistake: `'T' is not a type` at each use in the signature, `'int' is a type, not a value` at a call's `f(int, 3)`, and for `$U: T` the message that `T` can't be a parameter's type.
-3. It's the same for a type that exists but can't be a parameter's: `$T: *int`, `$T: Vec`, `$T: []Typ`.
+3. It's the same for a type that can't be a parameter's: `$T: *int`, `$T: Vec`, `$T: []Typ`.
+   The crash alone also comes with a type that is fine, when the parameter was refused before its type was looked at and is used as a type: `$N: int = 3`, `$T: ..int`, `$M: T` before `$T: Type`, any `$` parameter of an operator; and with `$N` in `Ring($T, $N)` when `Ring`'s own `N: Typ` is the mistake. The guard covers them all.
 4. A generic struct's `T: Typ` gives `'T' is not a type` at each use in its fields. It has no shadow, so it doesn't crash; its uses, `S(int)`, already say nothing.
 
 ## Decisions
@@ -35,6 +36,10 @@
 
 - A use before the parameter, `f :: (a: T, $T: Typ)`, still says `'T' is not a type` first, as the parameter's own type isn't looked at until its turn. Rare: `$T` goes first.
 - A mistake in the body that has nothing to do with `T` is still said, as before.
+- These keep `'T' is not a type` at each use, as on main, since the mark isn't set there: a parameter refused before its type is looked at (Fact 3), an operator's, and `$N` in `Ring($T, $N)` with `Ring`'s `N: Typ`.
+- A call checked before the generic's signature, `x := f(int, 1);` above `f`, still says `'int' is a type, not a value`.
+- At a call, a type given to a `$N: int` refused for its default, its place or its `..` says nothing until that is fixed: `mistyped_parameter` asks only whether the parameter has a type. The program has that refusal's message.
+- `f(void, 1)` with `$T: Typ` says `'void' is only a pointer's target, as in *void`, as it does with `$T: Type`, where main says `'void' is a type, not a value`.
 
 ## Review Focus
 
@@ -48,7 +53,7 @@
 
 **Files:** src/check.h, src/check_generic.cpp, src/check_expr.cpp, src/checker.cpp; tests/unit/test_names.cpp, tests/unit/test_checker.cpp.
 
-- [ ] **Step 1: the tests.** In `shadows_say_nothing` (test_names.cpp), a program whose `$T: Typ` is used as a type in the signature, the body and a call. In `baked_parameter_mistakes` (test_checker.cpp), next to `count :: ($N: int, a: N)`: the unknown type with uses, `$U: T` and a call; `*int`; a second mistake beside it; and the use before it. In the generic struct table, next to `S :: struct (N: int) { a: N; }`: the unknown type and `*int`.
+- [ ] **Step 1: the tests.** In `shadows_say_nothing` (test_names.cpp), a program whose `$T: Typ` is used as a type in the signature, the body and a call; and one for Fact 3's crash with a type that is fine, `f :: ($N: int = 3, a: N) { x: N; }` (not in the prototype). In `baked_parameter_mistakes` (test_checker.cpp), next to `count :: ($N: int, a: N)`: the unknown type with uses, `$U: T` and a call; `*int`; a second mistake beside it; and the use before it. In `generic_struct_declaration_mistakes` (test_checker.cpp), next to `S :: struct (N: int) { a: N; }`: the unknown type and `*int`.
 - [ ] **Step 2: run them.** `bin/unit-tests shadows_say_nothing` crashes; the two tables fail with the follow-on errors.
 - [ ] **Step 3: the code.** `Generic_Binding.mistyped`; `is_mistyped` and `mark_mistyped`; set in `check_baked_parameter` and `struct_parameters`; read in `at_generic_instance`, `at_generic_type_name` and `check_baked_parameter`; `mistyped_parameter` in check_expr.cpp, read in `check_generic_call`; the null value's test in `resolve_declared_type`.
 - [ ] **Step 4: both suites,** debug and release, on Windows and Linux: 0 failed.
