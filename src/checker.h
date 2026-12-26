@@ -1587,6 +1587,10 @@
 //   One whose failure no mistake of its own explains, that or `C :: K + 1;`
 //   with K's value the mistake, still says it, as does one that keeps its
 //   type, a value, `C :: 300 + cast(u8) 0;`.
+// - An alias of what is no type, `T :: N;` with `N :: 5;`, is one mistake:
+//   "'T' is not a type" stays at its first use as a type, in the order
+//   errors are printed in, and its other uses', or those of an alias of it,
+//   are withdrawn there too (checker.cpp's follow_alias).
 // - Refused: an alias named as a built-in type, `u8 :: s32;`, which
 //   resolve_written would never find, "'u8' is a built-in type", at its
 //   name, at the top level and in a body; `X :: Type;`, as any type value

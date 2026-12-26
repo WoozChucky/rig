@@ -6790,10 +6790,10 @@ static bool inside_declaration(Position at, Ast_Const *k) {
 // its declaration, in no instance or in `instance`, the chain one of its
 // notes was said in: an error inside it that is no recorded note, or a note
 // of a constant that has a type, `X :: cast(Y) 1;` with `Y :: 5;`. That one
-// is never withdrawn, so k's answer doesn't wait on it, nor is it k's own
-// note, k having none. A note of a constant with no type, k's or another's,
-// isn't k's mistake. note_of[m] is the constant message m is a note of,
-// null for any other message.
+// is withdrawn only for another that says the same mistake, so k's answer
+// doesn't wait on it, nor is it k's own note, k having none. A note of a
+// constant with no type, k's or another's, isn't k's mistake. note_of[m] is
+// the constant message m is a note of, null for any other message.
 static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, Ast_Const *k, String instance) {
     for (s64 m = 0; m < d->messages.count; m++) {
         Diagnostic *said = &d->messages[m];
@@ -6802,6 +6802,23 @@ static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, Ast_Co
         if (same_instance && a_mistake && inside_declaration(said->pos, k)) return true;
     }
     return false;
+}
+
+// Follows constant `k`, written as a type though it's none, through the
+// constants its value names in turn, and returns the last: NT, of `U :: T;
+// T :: NT;` with `NT :: 5;`. *alias is the last whose value is a name, T,
+// the alias whose declaration is the mistake, or null when k's own is none:
+// each use of NT itself as a type is a mistake of its own, as each use of a
+// name declared nowhere is. (A circle ends it too, as in may_be_alias.)
+static Ast_Const *follow_alias(Checker *c, Ast_Const *k, Ast_Const **alias) {
+    *alias = nullptr;
+    for (s64 steps = 0; steps <= c->top_level_names && k->value && written_as_name(k->value); steps++) {
+        *alias = k;
+        Ast *named = k->value->kind == AST_NAME ? ((Ast_Name *)k->value)->decl : nullptr;
+        if (!named || named->kind != AST_CONST) break;
+        k = (Ast_Const *)named;
+    }
+    return k;
 }
 
 // At the end of check(): withdraws each "'X' is not a type" recorded of a
@@ -6828,13 +6845,17 @@ static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, Ast_Co
 // (holds_own_mistake), not for each note, and the notes are withdrawn
 // together, in one pass (diag_withdraw); nothing sorts the messages before:
 // the driver prints them once check() is done, and a #run's exit() before
-// that prints them only after calling this (withdraw_at_exit). Every message
-// from Checker.kept_messages on, whatever it says, is withdrawn with them,
-// when a name that decided a top-level #if means something else now: the
-// program they're about isn't the one written (check_decided_names). Frees
-// the list. Returns how many notes it withdrew were said before check()
-// began, index < said_before: a decider's, which check()'s return leaves
-// out.
+// that prints them only after calling this (withdraw_at_exit). An alias of
+// X, `Y :: X;`, repeats X's mistake as X does. The notes left of aliases
+// that fail by one declaration, `T :: NT;` with `NT :: 5;` (follow_alias),
+// are one mistake: only the first keeps its message, in the order they're
+// printed in, whatever order the checker met them in, and of two at one
+// place, in two instances, the one said first. Every message from
+// Checker.kept_messages on, whatever it says, is withdrawn with them, when
+// a name that decided a top-level #if means something else now: the program
+// they're about isn't the one written (check_decided_names). Frees the
+// list. Returns how many notes it withdrew were said before check() began,
+// index < said_before: a decider's, which check()'s return leaves out.
 static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     Ast_File *file = c->file;
     Diagnostics *d = c->diag;
@@ -6856,21 +6877,43 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     Arena keys = arena_make();
     Array<u8> key = {};
     for (s64 i = 0; i < notes->count; i++) {
-        Ast_Const *constant = (*notes)[i].constant;
-        // A value, whatever its mistakes, keeps its notes, and so does a
-        // constant still under way, which only a #run's exit() leaves so
-        // (withdraw_at_exit): its type isn't known yet.
-        if (constant->type || constant->resolve == RESOLVE_UNDER_WAY) continue;
         s64 message = (*notes)[i].message;
         String instance = d->messages[message].context;
-        key.count = 0;
-        String address = pointer_key((const void *const *)&constant);
-        for (s64 b = 0; b < address.count; b++) array_add(&key, address.data[b]);
-        for (s64 b = 0; b < instance.count; b++) array_add(&key, instance.data[b]);
-        bool *known = table_get(&own_mistake, {key.data, key.count});
-        bool own = known ? *known : holds_own_mistake(d, note_of, constant, instance);
-        if (!known) table_put(&own_mistake, string_copy(&keys, {key.data, key.count}), own);
-        if (own) withdraw[message] = true;
+        // The mistake may be the constant's own or, an alias's, that of the
+        // constant it ends at. An alias has one of its own in a circle,
+        // `T :: NT;` with `NT :: T == 5;`, said at T.
+        Ast_Const *alias;
+        Ast_Const *repeated[] = {(*notes)[i].constant, follow_alias(c, (*notes)[i].constant, &alias)};
+        for (Ast_Const *constant : repeated) {
+            // A value, whatever its mistakes, keeps its notes, and so does a
+            // constant still under way, which only a #run's exit() leaves so
+            // (withdraw_at_exit): its type isn't known yet.
+            if (constant->type || constant->resolve == RESOLVE_UNDER_WAY) continue;
+            key.count = 0;
+            String address = pointer_key((const void *const *)&constant);
+            for (s64 b = 0; b < address.count; b++) array_add(&key, address.data[b]);
+            for (s64 b = 0; b < instance.count; b++) array_add(&key, instance.data[b]);
+            bool *known = table_get(&own_mistake, {key.data, key.count});
+            bool own = known ? *known : holds_own_mistake(d, note_of, constant, instance);
+            if (!known) table_put(&own_mistake, string_copy(&keys, {key.data, key.count}), own);
+            if (own) withdraw[message] = true;
+        }
+    }
+    Table<s64> first = {};  // the note each alias at fault keeps, by the alias's address
+    for (s64 i = 0; i < notes->count; i++) {
+        s64 message = (*notes)[i].message;
+        Ast_Const *alias;
+        follow_alias(c, (*notes)[i].constant, &alias);
+        if (!alias || withdraw[message]) continue;
+        String address = pointer_key((const void *const *)&alias);
+        s64 *kept = table_get(&first, address);
+        if (!kept) {
+            table_put(&first, string_copy(&keys, address), message);
+            continue;
+        }
+        bool sooner = diag_comes_before(d, d->messages[message].pos, d->messages[*kept].pos);
+        withdraw[sooner ? *kept : message] = true;
+        if (sooner) *kept = message;
     }
     s64 withdrawn_before = 0;
     for (s64 m = 0; m < said_before; m++) {
@@ -6880,6 +6923,7 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     array_free(&key);
     arena_free(&keys);
     table_free(&own_mistake);
+    table_free(&first);
     array_free(&withdraw);
     array_free(&note_of);
     array_free(notes);
