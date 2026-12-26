@@ -6608,9 +6608,10 @@ static void index_branches(Checker *c) {
             index_joined_name(c, BRANCH_NAME_LOAD, load->alias, load);
         } else if (load->imports >= 0 && !load->in_branch) {
             s32 holder = load->pos.file;
+            s32 scope = check_scope_of(c, holder);
+            if (load->imports == scope) continue;  // of itself, as in declare_imports
             bool file_only = load->visibility == VISIBILITY_FILE;
-            Check_Scope *joined = file_only ? &c->joined_files[holder] : &c->joined_scopes[check_scope_of(c, holder)];
-            add_import(&joined->imports, load->imports);
+            add_import(file_only ? &c->joined_files[holder].imports : &c->joined_scopes[scope].imports, load->imports);
         }
     }
     Array<Ast_If_Directive *> work = {};
@@ -6634,11 +6635,13 @@ static void index_branches(Checker *c) {
 // (check_top_level_name): one of the base's all the same, outside every #if
 // (spec 4.9), which an #import written outside every #if shows at's file, in
 // that file or in another of its scope a branch read; or a named import, C,
-// there, of a module of the base's, to reach one by, C.DEBUG. Null for a name
-// that joined the top level through a branch, which check_in_a_branch then
-// says: one of at's own scope, which hides an import's as ever, or one that
-// a module it imports has; and null for none's. What the branches taken from
-// here on change of a name found so is told at the end
+// there, of a module of the base's, to reach one by, C.DEBUG, or of one that
+// isn't there (imports is -1), which is said already, so nothing more is.
+// Null for a name that joined the top level through a branch, which
+// check_in_a_branch then says: one of at's own scope, which hides an import's
+// as ever, or one that a module it imports has; null for two imports' name,
+// said here (the_import_that_has); and null for none's. What the branches
+// taken from here on change of a name found so is told at the end
 // (check_decided_names), as of any an import had.
 static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet) {
     index_branches(c);

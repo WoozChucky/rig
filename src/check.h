@@ -203,16 +203,18 @@ struct Checker {
                                  // aside with the scopes too
     Ast_File *file;              // the program being checked
     bool deciding;               // a decider (check_decider_new): it checks the top-level #ifs'
-                                 // conditions only, knowing the base's names alone, and refuses any
-                                 // #run they reach (check_run) and any name a top-level #if's branch
-                                 // declares (check_in_a_branch)
+                                 // conditions only, knowing the base's names and the named imports of
+                                 // its modules in the files the branches read (name_since_the_base),
+                                 // and refuses any #run they reach (check_run) and any other name a
+                                 // top-level #if's branch declares (check_in_a_branch)
     Branch_Names branch_names;   // a decider's: the names the branches declare (check_in_a_branch)
     // A decider's too, brought up to date with branch_names: what joined the
     // top level since the base, through the branches taken, by scope and, the
     // #scope_file names and imports, by file. Apart from check_scopes, as only
     // the conditions in the files the branches read see any of it
     // (checker.cpp's name_since_the_base). An #import written in a branch
-    // isn't among the imports.
+    // isn't among the imports. A file's Check_Scope holds its #scope_file
+    // names and imports alone, and file_only is counted in neither list.
     Array<Check_Scope> joined_scopes;  // by Ast_File.scopes index
     Array<Check_Scope> joined_files;   // by file (Position.file)
     s64 kept_messages;           // how many messages, from the first, check()'s end keeps, when a name a

@@ -1164,8 +1164,8 @@ struct Ast_Load : Ast {
     Visibility visibility;  // the #scope_* before it in its file (spec 2.14): an #import's, a named
                             // import's name's too, and a #load's, read only when it is an #import
                             // (imports >= 0)
-    bool in_branch;     // the parser's: written in a top-level #if's branch, so what it imports decides no
-                        // top-level #if (spec 4.9)
+    bool in_branch;     // the parser's: written in a top-level #if's branch, so it shows a top-level #if's
+                        // condition nothing (spec 4.9)
     s32 file;           // the loader's: the file it names (Position.file), read now or known already by its
                         // identity; -1 when it failed or wasn't followed (a branch not taken)
     s32 imports;        // the scope an #import, or a #load of a module's module.rig, imports;
