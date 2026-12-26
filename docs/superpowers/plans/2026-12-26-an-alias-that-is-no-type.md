@@ -19,13 +19,13 @@
 - Nothing is decided where a use is met: only at the end of `check()`, from the final state.
 - Commit summaries are at most 72 characters; no AI attribution.
 
-## Facts (main at 7b81b018)
+## Facts (main at 16dd5af6)
 
 1. The program of #430 gives three errors, 3:10, 3:16 and 3:23; that of #446 the same error twice, at 1:22. With three parameters of one name it's four errors for two mistakes.
 2. Main says `unknown type 'Nope'` at every use, and `'NT' is not a type` at every direct use of `NT :: 5;`. There the use is the mistake. An alias is different: its declaration is one place, and mending it mends every use.
 3. The end of `check()` is the place for it. The notes are there, with the messages' places; a decider's notes and a `#run`'s `exit()` go through it too; and a use only the editor checks (a generic's shadow) has left no note by then. The checker itself meets the uses in another order: globals and signatures first, then bodies.
 4. After its message a use has no type, as before, so nothing around it changes.
-5. On main an alias of a constant that failed says `'U' is not a type` or nothing, by the order of the declarations: with `T :: v;` and `v` a variable, `a: U; U :: T;` says it and `U :: T; a: U;` doesn't.
+5. On main an alias of a constant that failed says `'U' is not a type` or nothing, by the order of the declarations: with `v` a variable, `a: U; U :: T; T :: v;` says it, and `U :: T; a: U; T :: v;` and `T :: v; a: U; U :: T;` don't.
 6. #446's siblings: a field named as a parameter, and one parameter named as a built-in type, are said once, with a block or without, in a struct and in a procedure. Two parameters named `int` were said twice, as `T` is. And a procedure's `($int: Type, $N: int)` has a follow-on error: that `$N`'s type can't be `int`, taken for the parameter's name.
 
 ## Decisions
@@ -115,7 +115,7 @@
 | 4,000 generated programs: chains of 1 to 4 aliases (and local ones) of constants, procedures, variables, enum members and modules' names, used as types in some 50 places over 1 to 3 files, in any order; `rig check`, and `rig lsp-check` trusted and not | each says main's errors less exactly the repeats the generator expects: 11,648 errors gone, 6,359 `is not a type` kept, 1,053 others all kept; the index is the same |
 | 5,710 small programs broken a token at a time | no crash, the same exit codes, never a failure without a message; only repeats gone |
 | 2,376 generics with clashing parameters, struct and procedure, with and without a block | as many errors as mistakes |
-| all 1,041 tracked `.rig` files, but for the two that loop on purpose | the same output, `rig check` and untrusted `rig lsp-check` |
+| 1,041 of the 1,043 tracked `.rig` files, all but the two that loop on purpose | the same output, `rig check` and untrusted `rig lsp-check` |
 | `rig check` of 20,000 valid aliases and structs, median of 15 | 0.10 s on both |
 
 ## Release note
