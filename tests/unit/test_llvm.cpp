@@ -430,7 +430,8 @@ TEST(llvm_names_the_function_whose_frame_is_too_big) {
     // LLVM's text says it last, after the source file's path, which may hold
     // the same words. A function the optimiser made under a name of its own,
     // as one renamed stands for here, is no procedure's: the error says that
-    // name, and has no place.
+    // name, and has no place. A procedure's chain, an instance's, goes with
+    // its own error and no later one.
     Arena a = arena_make();
     os_make_directory(str(".build"));
     String object = str(".build/llvm-frame-named.o");
@@ -443,6 +444,7 @@ TEST(llvm_names_the_function_whose_frame_is_too_big) {
         const char *name = renamed ? "apply.specialized.1" : "apply";
         LLVMSetValueName2(LLVMGetNamedFunction(b.module, "apply"), name, strlen(name));
         limit_frames(&b);
+        for (s64 i = 0; i < m->procs.count; i++) m->procs[i]->context = str("in 'apply'\n");
         Diagnostics d = {};
         Emission emission = {&b, m, &said, &d};
         LLVMContextSetDiagnosticHandler(b.context, take_diagnostic, &emission);
@@ -453,8 +455,9 @@ TEST(llvm_names_the_function_whose_frame_is_too_big) {
         String expected = string_printf(&a, "'%s' needs more than 2147483520 bytes of stack for its variables, the "
                                             "most a procedure can have", name);
         CHECK_STR(said, string_cstr(&a, expected));
-        String reported = renamed ? String{} : string_printf(&a, "1:15: " STR_FMT "\n", STR_ARG(expected));
+        String reported = renamed ? String{} : string_printf(&a, "1:15: " STR_FMT "\nin 'apply'\n", STR_ARG(expected));
         CHECK_STR(messages(&a, &d), string_cstr(&a, reported));
+        CHECK_EQ(d.context.count, 0);
         diag_free(&d);
         backend_free(&b);
     }

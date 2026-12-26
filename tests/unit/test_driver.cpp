@@ -1811,13 +1811,13 @@ TEST(rig_test_usage) {
 TEST(a_linked_program_that_outgrew_its_system) {
     // What only the linker tells (spec 9.4): the size in memory of a Windows
     // or a macOS program, a C object's variables included, which its file
-    // says; and on Linux, that code can't reach a variable.
+    // says; and on Linux, that code can't reach a variable, whatever the size.
     Arena a = arena_make();
     String dir = driver_test_directory(&a, "outgrown");
     String path = string_printf(&a, STR_FMT "/program", STR_ARG(dir));
     const Target targets[] = {TARGET_WINDOWS_X64, TARGET_MACOS_ARM64};
     for (Target t : targets) {
-        for (s64 past = 0; past <= 0x4000; past += 0x4000) {
+        for (s64 past = 0; past <= 0x10000000; past += 0x10000000) {
             s64 size = target_memory_limit(t) + past;
             driver_test_write(&a, dir, "program", t == TARGET_WINDOWS_X64 ? make_test_pe_program(&a, (u32)size)
                                                                           : make_test_macho_program(&a, (u64)size));

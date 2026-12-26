@@ -1242,16 +1242,16 @@ static String make_test_pe_program(Arena *a, u32 size) {
 
 // The headers of a macOS program that takes `size` bytes of memory: the
 // segments of one ld64.lld linked on a Mac, __PAGEZERO's 4 GiB first,
-// __DATA as large as that takes, with another load command among them.
+// __DATA as large as that takes, then another load command.
 static String make_test_macho_program(Arena *a, u64 size) {
     const u64 start = (u64)1 << 32;
     const struct { const char *name; u64 address, size; } segments[] = {
         {"__PAGEZERO", 0, start},
         {"__TEXT", start, 0x30000},
         {"__DATA_CONST", start + 0x30000, 0x4000},
-        {"", 0, 0},  // an LC_UUID
         {"__DATA", start + 0x34000, size - 0x34000 - 0x4750},
         {"__LINKEDIT", start + size - 0x4750, 0x4750},
+        {"", 0, 0},  // an LC_UUID
     };
     u8 *b = arena_new_array<u8>(a, 32 + 5 * 72 + 24);
     put_le(b + 0, 0xFEEDFACF, 4);   // MH_MAGIC_64
@@ -1284,7 +1284,7 @@ TEST(program_image_size_of_a_windows_and_a_macos_program) {
     CHECK_EQ(program_image_size(make_test_macho_program(&a, 5000003584)), 5000003584);  // past 4 GiB
     String pe = make_test_pe_program(&a, 0x10000), macho = make_test_macho_program(&a, 0x40000);
     for (s64 n = 0; n < 0x80 + 84; n++) CHECK_EQ(program_image_size(string_slice(pe, 0, n)), 0);
-    for (s64 n = 0; n < macho.count - 32; n++) CHECK_EQ(program_image_size(string_slice(macho, 0, n)), 0);
+    for (s64 n = 0; n < macho.count - 16; n++) CHECK_EQ(program_image_size(string_slice(macho, 0, n)), 0);
     memcpy((u8 *)pe.data + 0x80, "NE", 2);  // a 16-bit Windows program's
     CHECK_EQ(program_image_size(pe), 0);
     put_le((u8 *)macho.data + 36, 0, 4);  // a command of no size

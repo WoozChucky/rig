@@ -476,7 +476,7 @@ TEST(arena_adopt_takes_an_array) {
     // the arena's as they are, and go with it.
     Arena a = arena_make(1024);
     Array<u8> bytes = {};
-    for (s64 i = 0; i < ARENA_ADOPT_ROOM; i++) array_add(&bytes, 0);
+    for (s64 i = 0; i < ARENA_ADOPT_ROOM; i++) array_add(&bytes, (u8)0xFF);  // whatever is there
     for (int i = 0; i < 5000; i++) array_add(&bytes, (u8)('a' + i % 26));
     String taken = arena_adopt(&a, &bytes);
     CHECK_EQ(bytes.count, 0);
