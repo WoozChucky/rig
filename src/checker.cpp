@@ -6650,7 +6650,7 @@ static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet
     s32 scope = check_scope_of(c, at.file);
     Check_Scope *in_file = &c->joined_files[at.file], *in_scope = &c->joined_scopes[scope];
     Ast **own = table_get(&in_file->names, name);
-    if (!own) own = table_get(&in_scope->names, name);
+    if (!own || is_guessed_entry(*own)) own = table_get(&in_scope->names, name);
     if (own && !is_guessed_entry(*own)) {
         if ((*own)->kind != AST_LOAD) return nullptr;
         Ast_Load *module = (Ast_Load *)*own;

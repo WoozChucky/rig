@@ -20727,7 +20727,7 @@ TEST(a_condition_in_what_a_branch_read_uses_nothing_a_branch_gave) {
     String dir = checker_test_directory(&a, "a_condition_in_what_a_branch_gave");
     write_scope_module(&a, dir, "m", "module.rig",
                        "DEBUG :: true;\nN :: 3;\n#if true { GIVEN :: true; }\n#scope_module\nOWN :: true;\n");
-    write_scope_module(&a, dir, "n", "module.rig", "DEBUG :: true;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "N :: true;\n");
     write_scope_module(&a, dir, "late", "module.rig", "LATE :: true;\nDEBUG :: true;\n");
     write_scope_module(&a, dir, "wrong", "module.rig", "struct DEBUG { a: int; }\n");
     write_scope_module(&a, dir, "o", "module.rig", "GIVEN :: true;\n");
@@ -20763,8 +20763,8 @@ TEST(a_condition_in_what_a_branch_read_uses_nothing_a_branch_gave) {
         {"M :: #import \"m\";\n#if M.OWN { }\n", nullptr, nullptr, reads,
          "modules/sound/module.rig:2:7: 'OWN' isn't one of m's public names; it's #scope_module, at "
          "DIR/modules/m/module.rig:5:1\n"},
-        {"#import \"n\";\n#import \"m\";\n#if DEBUG { }\n", nullptr, nullptr, reads,
-         "modules/sound/module.rig:3:5: 'DEBUG' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
+        {"#import \"n\";\n#import \"m\";\n#if N { }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:3:5: 'N' is both m's (at DIR/modules/m/module.rig:2:1) and n's (at "
          "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n"},
         {"#import \"m\";\nstruct DEBUG { a: int; }\n#if DEBUG { }\n", nullptr, nullptr, reads,
          "modules/sound/module.rig:2:1: expected identifier, found 'struct'\n"},
@@ -20772,6 +20772,11 @@ TEST(a_condition_in_what_a_branch_read_uses_nothing_a_branch_gave) {
         {"#import \"m\";\nstruct N { a: int; }\nN :: true;\n#if N { }\n", nullptr, nullptr, reads,
          "modules/sound/module.rig:2:1: expected identifier, found 'struct'\n"
          SAID("4:5", "N", "imported by an #import")},
+        // So does one of the file's own, to the N of the module's other file.
+        {"#load \"part.rig\";\n#import \"m\";\n#if N { }\n#scope_file\nstruct N { a: int; }\n", "N :: true;\n", nullptr,
+         reads,
+         SAID("3:5", "N", "imported by an #import")
+         "modules/sound/module.rig:5:1: expected identifier, found 'struct'\n"},
         {"#import \"m\";\n#import \"wrong\";\n#if DEBUG { }\n", nullptr, nullptr, reads,
          "modules/wrong/module.rig:1:1: expected identifier, found 'struct'\n"},
         {"#import \"wrong\";\n#if DEBUG { }\n", nullptr, nullptr, "#import \"wrong\";\n#if true { #import \"sound\"; }",
@@ -20786,6 +20791,9 @@ TEST(a_condition_in_what_a_branch_read_uses_nothing_a_branch_gave) {
         {nullptr, nullptr, "#import \"m\";\n#if DEBUG { }\n",
          "O :: #import \"m\";\n#if true { #load \"x.rig\"; }\n#if DEBUG { }",
          "main.rig:3:5: unknown identifier 'DEBUG'\n"},
+        {nullptr, nullptr, "C :: #import \"m\";\n#if C.DEBUG { }\n",
+         "O :: #import \"m\";\n#if true { #load \"x.rig\"; }\n#if C.DEBUG { }",
+         "main.rig:3:5: 'C' is loaded by a #load in a top-level #if, so it can't decide another top-level #if\n"},
     };
     check_branch_read_cases(&a, dir, cases, (s64)(sizeof cases / sizeof *cases));
 #undef SAID
