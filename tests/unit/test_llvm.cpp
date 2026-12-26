@@ -384,6 +384,25 @@ TEST(llvm_refuses_a_frame_too_big) {
             diag_free(&d);
         }
     }
+    // Each of two procedures has its error, on Linux too, where LLVM refuses
+    // the module for both: it holds no argument of 4 GiB.
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
+        String error = {};
+        Diagnostics d = {};
+        Ir_Module *m = lower_source(&a,
+                                    "T :: struct { n: int; b: [5000000000]u8; } take :: (t: T) #foreign libc; p: *T;\n"
+                                    "other :: () { take(p.*); }\n"
+                                    "main :: () { take(p.*); other(); }",
+                                    (Target)t);
+        CHECK(!llvm_emit_object(m, (Target)t, str(path), false, &a, &error, nullptr, &d));
+        CHECK_STR(messages(&a, &d),
+                  "2:15: 'other' needs more than 2147483520 bytes of stack for its variables, the most a procedure "
+                  "can have\n"
+                  "3:14: 'main' needs more than 2147483520 bytes of stack for its variables, the most a procedure "
+                  "can have\n");
+        diag_free(&d);
+    }
     remove(path);
     arena_free(&a);
 }
