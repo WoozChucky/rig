@@ -1967,7 +1967,7 @@ bool check_modify(Checker *c, Ast_Modify *modify, String name, Position at, Arra
     String outer_context = c->diag->context;
     enter_instance(c, nullptr);
     s64 errors = c->diag->error_count;
-    // Its variables, one per parameter, which the block's body declares in
+    // Its variables, one per name, which the block's body declares in
     // its own scope (checker.cpp's check_body): a type parameter's of type
     // Type, a constant one's of the constant's type (null when the
     // generic's own check refused it, its mistake said). A struct's second

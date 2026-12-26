@@ -459,8 +459,8 @@ struct Ast_Modify {
     Position pos;              // its '#modify'
     Ast_Proc *proc;            // the block as a procedure named "#modify", at the directive: no parameters,
                                // results bool and string (the parser's); its modify_of is this
-    Array<Ast_Var *> vars;     // one per type or constant parameter, in the generic's order, at what
-                               // declares it, of type Type or the constant's (check_modify)
+    Array<Ast_Var *> vars;     // one per name of a type or constant parameter, in the generic's order, at
+                               // what declares it first, of type Type or the constant's (check_modify)
     Ast_Resolve resolve;       // its check: once
     bool had_errors;           // its check said a mistake: the generic makes no instance
     bool describes;            // it takes type_info of a Type value: Type values are descriptions'
