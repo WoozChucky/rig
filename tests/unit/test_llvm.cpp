@@ -421,6 +421,18 @@ TEST(llvm_says_what_it_doesnt_know_in_llvms_words) {
     arena_free(&a);
 }
 
+TEST(llvm_says_which_file_it_cant_write) {
+    // A build prints the message as it is, so it names the file, which
+    // LLVM's own leaves out: "cannot write 'PATH': no such file or directory".
+    Arena a = arena_make();
+    String error = {};
+    CHECK(!llvm_emit_object(lower_tokens(&a, HELLO), target_host(), str("no-such-directory/never.o"), false, &a,
+                            &error));
+    const char *start = "cannot write 'no-such-directory/never.o': ";
+    CHECK(starts_with(error, start) && error.count > (s64)strlen(start));
+    arena_free(&a);
+}
+
 TEST(llvm_reports_a_module_that_doesnt_verify) {
     // An IR the lowering never makes: a procedure returning i32 whose ret
     // gives nothing. Both entry points refuse it with LLVM's reason. The

@@ -2847,7 +2847,10 @@ bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena 
         // LLVM takes a char *, though it doesn't change the name.
         if (LLVMTargetMachineEmitToFile(b.machine, b.module, (char *)string_cstr(a, path), LLVMObjectFile,
                                         &message)) {
-            *error = take_message(a, message);
+            // LLVM's message is the system's alone ("permission denied");
+            // the path says which file.
+            String reason = take_message(a, message);
+            *error = string_printf(a, "cannot write '" STR_FMT "': " STR_FMT, STR_ARG(path), STR_ARG(reason));
             ok = false;
         } else if (message) {
             LLVMDisposeMessage(message);

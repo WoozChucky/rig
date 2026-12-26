@@ -103,8 +103,9 @@ struct Llvm_Times {
 // Writes an object file (COFF on Windows, ELF on Linux) for the CPU x86-64,
 // optimised when `optimize` is set. False with `error` set when the module
 // doesn't verify, when LLVM refuses the optimisation pipeline (with
-// optimize), when LLVM can't write the file, or when the module was
-// lowered for another target than t, as llvm_ir_text says. When `times`
+// optimize), when LLVM can't write the file ("cannot write 'PATH':
+// permission denied") or its code, with LLVM's words, or when the module
+// was lowered for another target than t, as llvm_ir_text says. When `times`
 // is given, it gets the time each part took, a part that wasn't reached 0.
 //
 // False too for a program that couldn't run (spec 9.4):

@@ -1074,9 +1074,8 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
         return 1;
     }
     if (!emitted) {
-        // LLVM's message is the system's alone ("permission denied"); the
-        // path says which file.
-        fprintf(stderr, "rig: error: cannot write '" STR_FMT "': " STR_FMT "\n", STR_ARG(object), STR_ARG(error));
+        // The object that can't be written, or LLVM's reason to make none.
+        fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
         return 1;
     }
     // Each --link file is given by its absolute path (os_absolute_path), the
