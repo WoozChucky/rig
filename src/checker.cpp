@@ -5729,7 +5729,9 @@ static bool declares_parameter(Checker *c, Ast_Proc *proc, String name) {
 // has only its text: the name before the first '(', Vec for Vec($N), is
 // hashed, a generic struct's, which two alike both write, where the names of
 // their parameters, $N and $M, may differ (generic_operands_alike); or
-// nothing, for one with no '('. False when an operand's type isn't told.
+// nothing, for one with no '(', or whose name there is a parameter proc
+// declares (declares_parameter): the T of []T(int) beside Box($T), where one
+// alike may write U. False when an operand's type isn't told.
 static bool operands_key(Checker *c, Ast_Proc *proc, bool checked, u64 *key) {
     *key = 0;
     for (s64 i = 0; i < proc->params.count; i++) {
