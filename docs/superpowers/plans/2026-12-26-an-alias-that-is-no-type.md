@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- No message is new or reworded, and a program that builds today isn't touched.
+- No message is reworded, and a program that builds today isn't touched.
 - An error goes only when another one stays that says the same mistake.
 - Nothing is decided where a use is met: only at the end of `check()`, from the final state.
 - Commit summaries are at most 72 characters; no AI attribution.
@@ -36,12 +36,14 @@
 - **`NT` itself used as a type** is said at each use, as on main (Fact 2), and so is `C :: size_of(S);`, whose value is no name.
 - **A local alias in a generic's body** is said once per instance, as every mistake of a body is. A top-level alias used there is said once in all, in the instance made first.
 - **An alias of a constant whose own mistake was said** says nothing, whatever the order (Fact 5): the same walk finds that constant.
+- **A condition's note whose mistake `Checker.kept_messages` takes back** stays, as nothing else says it. Main withdraws it too, beside the error of the name that changed.
 - **`check_modify` skips a parameter whose name an earlier one has,** as `generic_parameters` does for a procedure. The list itself can't drop it: a struct's arguments are matched to it by place. A struct with such a parameter makes no instance, so its block never runs.
 - **`$N: int` beside `$int: Type`** takes `int` as the type, as spec 3.1 says; the other lookups of a parameter's name do already.
 
 ## Limits
 
 - `MAX :: LIMIT;`, meant as a constant and used as a type in two unrelated places, now shows its second mistake once the first is mended.
+- When a `#run`'s `exit()` ends the process, an alias not worked out yet isn't followed to the one it names, so each of the two may keep a note. Main keeps them all.
 - In an editor, a file whose use isn't the first has no message of its own; the first use's file has it.
 - Other messages about `T` stay, as they aren't notes: `argument 1 of 'g' must be a type, for '$X: Type'` for `g(T)`, and `T == int`'s.
 - `T :: (NT);` is written as a value, so each use is still said.
@@ -112,7 +114,7 @@
 
   In `shadows_say_nothing` (test_names.cpp), a generic nobody calls whose body uses an alias above `main`'s use of it: the editor's check says what the plain one does.
 - [ ] **Step 2: run them.** `bin/unit-tests alias_of_no_type`: 0 passed, 2 failed, every program with an error too many. `shadows_say_nothing` passes on main: it guards the new code.
-- [ ] **Step 3: the code.** `follow_alias(c, k, &alias)` walks from constant `k` through the constants its value names, by the `Ast_Name.decl` the checker set, while the value is a name (`written_as_name`). It ends at a constant parameter, whose binding's value is the call's argument: a parameter is no alias. It returns the last constant, and gives the last one whose value is a name. In `withdraw_repeated_not_a_type` the first loop asks for the own mistake of the note's constant, as on main, and of the one `follow_alias` returns: an alias has one of its own in a circle, `T :: NT;` with `NT :: T == 5;`. A second loop, over the notes not withdrawn, keeps for each `alias` the note whose place comes first (`diag_comes_before`), and withdraws the others; of two at one place, the one said first stays.
+- [ ] **Step 3: the code.** `follow_alias(c, k, &alias)` walks from constant `k` through the constants its value names, by the `Ast_Name.decl` the checker set, while the value is a name (`written_as_name`). It ends at a constant parameter, whose binding's value is the call's argument: a parameter is no alias. It returns the last constant, and gives the last one whose value is a name. In `withdraw_repeated_not_a_type`, once for each note: is there an own mistake of the note's constant, as on main, or of the one `follow_alias` returns (an alias has one of its own in a circle, `T :: NT;` with `NT :: T == 5;`)? Then the note goes. If not, for each `alias` the note whose place comes first stays (`diag_comes_before`), and the others go; of two at one place, the one said first stays. What `Checker.kept_messages` takes back goes before all that, so no note goes because of it.
 - [ ] **Step 4: the spec,** 3.22, two additions. After "`C :: size_of(S);`, written where a type goes, is `'C' is not a type`.": "An alias of what is no type, `T :: N;` with `N :: 5;`, is one mistake: `'T' is not a type` is said at its first use as a type, in the order errors are printed in (section 9.1), and its other uses, by another alias of it too, `U :: T;`, say nothing more." And of a constant whose own mistake was said, after "before its declaration or after": ", and neither does an alias of it, `Y :: X;`".
 - [ ] **Step 5: both suites,** debug and release on Windows, debug on Linux: 0 failed. No file of tests/errors changes. The prototype: 2,289 unit tests and 3,930 of run-tests on Windows.
 - [ ] **Step 6: compare with main** (see below), then **commit.**
