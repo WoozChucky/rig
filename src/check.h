@@ -587,9 +587,9 @@ bool check_reached_body(Checker *c, Ast_Proc *proc, Position at);
 // be declared), and true. A name in a file not read yet is neither, and
 // stays unknown. The names are looked up in the decider's index
 // (Branch_Names). The callers, which report a name declared nowhere, ask
-// this first (but for a built-in type's name, which means the built-in
-// type). With a module's scope, `module`, it's the name in C.x, a module's
-// name (spec 2.14), and only that module's public names count.
+// this first (but for a built-in type's name written alone, which means the
+// built-in type). With a module's scope, `module`, it's the name in C.x, a
+// module's name (spec 2.14), and only that module's public names count.
 bool check_in_a_branch(Checker *c, String name, Position at, s32 module = -1);
 
 // The members' values of enum type t (spec 3.18), worked out now if they
