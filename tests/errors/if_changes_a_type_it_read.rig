@@ -1,0 +1,9 @@
+// A top-level #if's condition compared two built-in types, and the branch
+// taken declares constants of their names, which an expression means then,
+// main's u8 == u16 too, so each name would mean two things (issue #449, spec
+// 4.9). It's said once for each, at the first use a condition reached, and
+// nothing else is. A type written where a type goes is always the type.
+#import "Basic";
+#if size_of(u8) == 1 { u8 :: 3; u16 :: 3; }
+#if u8 == u16 { which :: "same"; } else { which :: "different"; }
+main :: () { print("{} {} {}\n", which, u8 == u16, never); }

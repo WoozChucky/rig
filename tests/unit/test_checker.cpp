@@ -20774,8 +20774,8 @@ TEST(a_generic_writes_a_built_in_type) {
     arena_free(&a);
 }
 
-// A program of modules/m, read outside every #if, and a module or a file a
-// branch reads, for the three tests below: modules/sound/module.rig,
+// A program, most often of modules/m, read outside every #if, and a module
+// or a file a branch may read, for the tests below: modules/sound/module.rig,
 // part.rig beside it and x.rig, each empty when null, main.rig, and what
 // checking it says.
 struct Branch_Read_Case {
@@ -20849,10 +20849,11 @@ TEST(a_condition_in_what_a_branch_read_uses_what_was_read_outside) {
          "#if true { #import \"m\"; #import \"sound\"; }\n#import \"m\";", in_sound},
         {"#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr,
          "#import \"m\";\n#if true { #import \"m\"; #import \"sound\"; }", in_sound},
-        // A built-in type's name is the type's all the same, whatever constant
-        // or named import has it.
-        {"#import \"types\";\ns8 :: #import \"types\";\n#if u8 != u16 && s8 != s16" PICKS USES, nullptr, nullptr,
-         "#import \"types\";\n#if true { #import \"sound\"; }", "modules/sound/module.rig:4:18: division by zero\n"},
+        // A built-in type's name where a type goes is the type's, whatever
+        // constant or named import has it.
+        {"#import \"types\";\ns8 :: #import \"types\";\n#if size_of(u8) == 1 && size_of(s8) == 1" PICKS USES, nullptr,
+         nullptr, "#import \"types\";\n#if true { #import \"sound\"; }",
+         "modules/sound/module.rig:4:18: division by zero\n"},
     };
     check_branch_read_cases(&a, dir, cases, (s64)(sizeof cases / sizeof *cases));
 #undef USES
@@ -20983,6 +20984,281 @@ TEST(a_name_a_branchs_file_read_keeps_its_meaning) {
          ""},
     };
     check_branch_read_cases(&a, dir, cases, (s64)(sizeof cases / sizeof *cases));
+    arena_free(&a);
+}
+
+TEST(a_built_in_types_name_a_condition_read_keeps_its_meaning) {
+    // An expression's u8 is a constant called u8 when the file sees one, and
+    // the type otherwise (spec 3.1, 5.20). A condition that took it for the
+    // type is refused when a branch gives the file such a constant, or
+    // anything else of the name (issue #449): each name once, at its first
+    // use there.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_built_in_types_name");
+    write_scope_module(&a, dir, "types", "module.rig", "u8 :: 3;\nu16 :: 3;\n");
+    write_scope_module(&a, dir, "more", "module.rig", "u8 :: 4;\n");
+    write_scope_module(&a, dir, "sees", "module.rig", "#import \"types\";\n");
+    write_scope_module(&a, dir, "gains", "module.rig", "#if true { u8 :: 3; }\n");
+#define SAID(at, name, how) at ": '" name "' is " how " in a top-level #if, so it can't decide another top-level #if\n"
+#define DECLARED "declared"
+#define IMPORTED "imported by an #import"
+#define LOADED "loaded by a #load"
+#define BOTH \
+    "main.rig:2:5: 'u8' is both types's (at DIR/modules/types/module.rig:1:1) and more's (at " \
+    "DIR/modules/more/module.rig:1:1); import one by name, as in T :: #import \"types\";\n"
+    const Branch_Read_Case refused[] = {
+        {nullptr, nullptr, nullptr,
+         "#if true { u8 :: 3; u16 :: 3; }\n#if u8 == u16 { }\n#if u8 == u8 { }\nX : u8 = 300;",
+         SAID("main.rig:2:5", "u8", DECLARED) SAID("main.rig:2:11", "u16", DECLARED)},
+        // The condition's own branch, and one after it.
+        {nullptr, nullptr, nullptr, "#if u8 != u16 { u8 :: 3; }", SAID("main.rig:1:5", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if u8 != u16 { }\n#if true { u8 :: 3; }", SAID("main.rig:1:5", "u8", DECLARED)},
+        // Through a constant, an alias, and behind a '*'.
+        {nullptr, nullptr, nullptr, "SAME :: u8 == u16;\n#if true { u8 :: 3; }\n#if !SAME { }",
+         SAID("main.rig:1:9", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "Byte :: u8;\n#if true { u8 :: 3; }\n#if size_of(Byte) == 1 { }",
+         SAID("main.rig:1:9", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if true { u8 :: 3; }\n#if *u8 != *u16 { }", SAID("main.rig:2:6", "u8", DECLARED)},
+        // A procedure, a variable and a named import have the name too.
+        {nullptr, nullptr, nullptr, "#if true { u8 :: () { } }\n#if u8 != u16 { }",
+         SAID("main.rig:2:5", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if true { u8 := 3; }\n#if u8 != u16 { }", SAID("main.rig:2:5", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if true { u8 :: #import \"types\"; }\n#if u8 != u16 { }",
+         SAID("main.rig:2:5", "u8", DECLARED)},
+        // A file or a module a branch brings, or one an #if gives it.
+        {nullptr, nullptr, "u8 :: 3;\n", "#if true { #load \"x.rig\"; }\n#if u8 != u16 { }",
+         SAID("main.rig:2:5", "u8", LOADED)},
+        {nullptr, nullptr, nullptr, "#if true { #import \"more\"; }\n#if u8 != u16 { }",
+         SAID("main.rig:2:5", "u8", IMPORTED)},
+        {nullptr, nullptr, nullptr, "#import \"gains\";\n#if u8 != u16 { }", SAID("main.rig:2:5", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if true { #import \"types\"; #import \"more\"; }\n#if u8 != s8 { }", BOTH},
+        // Two modules' outside every #if is no changed name, so the rest of
+        // the program is told on.
+        {nullptr, nullptr, nullptr, "#import \"types\"; #import \"more\";\n#if u8 != s8 { }\nX : int = \"a\";",
+         BOTH "main.rig:3:11: a value of type 'string' doesn't convert to 'int' implicitly\n"},
+        // A module read outside every #if, which only a branch's #import
+        // shows, or one in a file or a module a branch read.
+        {nullptr, nullptr, nullptr, "#import \"sees\";\n#if true { #import \"types\"; }\n#if u8 != s8 { }",
+         SAID("main.rig:3:5", "u8", IMPORTED)},
+        {nullptr, nullptr, "#import \"types\";\n", "#import \"sees\";\n#if true { #load \"x.rig\"; }\n#if u8 != s8 { }",
+         SAID("main.rig:3:5", "u8", IMPORTED)},
+        {"#import \"types\";\n#if u8 != s8 { }\n", nullptr, nullptr,
+         "#import \"sees\";\n#if true { #import \"sound\"; }",
+         SAID("modules/sound/module.rig:2:5", "u8", IMPORTED)},
+        {"u8 :: 3;\n#if u8 != s8 { }\n", nullptr, nullptr, "#if true { #import \"sound\"; }",
+         SAID("modules/sound/module.rig:2:5", "u8", IMPORTED)},
+        // Another mistake in the name's declaration is the one said.
+        {nullptr, nullptr, nullptr, "#if true { u8 :: 3 4; }\n#if u8 != s8 { }",
+         "main.rig:1:20: expected ';', found integer literal\n"},
+        {nullptr, nullptr, nullptr, "#if true { u8 :: s16; }\n#if u8 != s8 { }",
+         "main.rig:1:12: 'u8' is a built-in type\n"},
+        {nullptr, nullptr, nullptr, "#if true { u8 :: struct { } }\n#if u8 != s8 { }",
+         "main.rig:1:12: 'u8' is a built-in type\n"},
+        // Two names of one type are two names.
+        {nullptr, nullptr, nullptr, "#if true { float :: 3; float32 :: 4; }\n#if float == float32 { }",
+         SAID("main.rig:2:5", "float", DECLARED) SAID("main.rig:2:14", "float32", DECLARED)},
+    };
+    check_branch_read_cases(&a, dir, refused, (s64)(sizeof refused / sizeof *refused));
+#undef BOTH
+#undef LOADED
+#undef IMPORTED
+#undef DECLARED
+#undef SAID
+    // Everywhere else the name means one thing: each division is by zero.
+    // SAME is the condition's answer and the body's, the constant declared
+    // outside every #if or in no branch taken; a type written as one is the
+    // type, whatever a branch declares.
+#define SAME(condition)                                     \
+    "\n#if " condition " { ZERO :: 0; } else { ZERO :: 1; }\n" \
+    "f :: () { n := 1 / (ZERO + cast(int) !(" condition ")); }"
+    const char *const fine[] = {
+        "u8 :: 3; u16 :: 3;" SAME("u8 == u16"),
+        "#import \"types\";" SAME("u8 == u16"),
+        "#if false { u8 :: 3; u16 :: 3; }" SAME("u8 != u16"),
+        "#if true { #load \"x.rig\"; }" SAME("u8 != u16"),
+        "T :: #import \"types\";" SAME("u8 != u16 && T.u8 == T.u16"),
+        "#if true { u8 :: 3; }" SAME("size_of(u8) == 1 && cast(u8) 3 == 3 && []u8 != []u16 && #type u8 != #type u16"),
+        "Box :: struct (T: Type) { v: T; u: u8; } #if true { u8 :: 3; }" SAME("size_of(Box(u8)) == 2"),
+    };
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/x.rig", STR_ARG(dir)), str("#scope_file\nu8 :: 3;\nu16 :: 3;\n")));
+    for (s64 i = 0; i < (s64)(sizeof fine / sizeof *fine); i++) {
+        CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%s\nmain :: () { }\n", fine[i]))),
+                  "main.rig:3:18: division by zero\n");
+    }
+#undef SAME
+    arena_free(&a);
+}
+
+TEST(a_condition_says_one_error_of_a_name_that_changed) {
+    // A condition that failed for what an import's name meant, N an int, is
+    // told only that a branch declares the name (issue #445), or brings a
+    // second module that has it, when the error is at the name, about a
+    // value it's written in, or at the condition's own operator. Any other
+    // stays: one further in, one of a constant that has the name's value,
+    // another mistake's, and one of the import's N where it's the module's
+    // own import that shows it.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_condition_of_a_name_that_changed");
+    write_scope_module(&a, dir, "m", "module.rig", "N :: 3;\nM :: 4;\nText :: \"t\";\n");
+    write_scope_module(&a, dir, "n", "module.rig", "N :: true;\nM :: true;\n");
+    write_scope_module(&a, dir, "own", "module.rig", "#import \"m\";\n#if N { }\n");
+    struct Case {
+        const char *program;  // after m's #import and the branch that declares N, both on line 1
+        const char *before;   // what's said beside N's error, before it and after it
+        const char *at;       // where N's error is
+        const char *after;
+    };
+    const Case cases[] = {
+        {"#if N { }", "", "2:5", ""},
+        {"#if (N) { }", "", "2:6", ""},
+        {"#if !N { }", "", "2:6", ""},
+        {"#if OS == OS && N { }", "", "2:17", ""},
+        {"#if N == true { }", "", "2:5", ""},
+        {"#if N() { }", "", "2:5", ""},
+        {"#if N.x { }", "", "2:5", ""},
+        {"#if N[0] { }", "", "2:5", ""},
+        {"#if size_of(N) == 1 { }", "", "2:13", ""},
+        {"S :: struct { a: N; }\n#if size_of(S) == 1 { }", "", "2:18", ""},
+        {"S :: struct { a: [N == 3]u8; }\n#if size_of(S) == 1 { }", "", "2:19", ""},
+        // Worked out all the same: the array's count is known.
+        {"#if string.[N].count == 2 { }", "", "2:13", ""},
+        {"#if M == 3 { } else #if N { }", "", "2:25", ""},
+        {"#if N { }\n#if !N { }\n#if N == true { }", "", "2:5", ""},
+        // At an operator further in, and of a constant.
+        {"#if OS == OS && N == true { }", "", "2:17", "main.rig:2:19: mismatched types 'int' and 'bool' for '=='\n"},
+        {"K :: N;\n#if K { }", "", "2:6", "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n"},
+        {"K :: N == \"a\";\n#if !K { }", "", "2:6", "main.rig:2:8: mismatched types 'int' and 'string' for '=='\n"},
+        // Each "'T' is not a type", of which a program keeps the first.
+        {"T :: N;\n#if size_of(T) == 1 { }\n#if size_of(T) == 2 { }", "", "2:6", "main.rig:3:13: 'T' is not a type\n"},
+        // Another mistake.
+        {"#if Nope == N { }", "main.rig:2:5: unknown identifier 'Nope'\n", "2:13", ""},
+        {"#if N == 3 && Nope { }", "", "2:5", "main.rig:2:15: unknown identifier 'Nope'\n"},
+        {"#if N == 3 && M == true { }", "", "2:5", "main.rig:2:17: mismatched types 'int' and 'bool' for '=='\n"},
+        {"#if N == 3 { }\n#if M { }", "", "2:5", "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n"},
+        {"S :: struct { a: Nope; }\n#if N && size_of(S) == 1 { }", "main.rig:2:18: unknown type 'Nope'\n", "3:5", ""},
+        {"S :: struct { a: [N]u8; b: S; }\n#if size_of(S) == 1 { }",
+         "main.rig:2:1: 'S' contains itself; it can hold a pointer to itself, *S\n", "2:19", ""},
+        {"#import \"own\";\n#if N { }", "", "3:5",
+         "modules/own/module.rig:2:5: the condition of '#if' must be a bool, not 'int'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        String text = string_printf(&a, "#import \"m\"; #if true { N :: true; }\n%s\nmain :: () { }\n",
+                                    cases[i].program);
+        String said = string_printf(&a, "%smain.rig:%s: 'N' is declared in a top-level #if, so it can't decide another "
+                                        "top-level #if\n%s", cases[i].before, cases[i].at, cases[i].after);
+        CHECK_STR(check_scoped(&a, dir, string_cstr(&a, text)), string_cstr(&a, said));
+    }
+#define BOTH(at, name, line) \
+    at ": '" name "' is both m's (at DIR/modules/m/module.rig:" line ":1) and n's (at DIR/modules/n/module.rig:" \
+    line ":1); import one by name, as in M :: #import \"m\";\n"
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\"; #if true { #import \"n\"; }\n#if N { }\n#if !N { }\nmain :: () { }\n"),
+              BOTH("main.rig:2:5", "N", "1"));
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\"; #if true { #import \"n\"; }\n#if N { }\n#if !N { }\n#if M { }\n"
+                           "main :: () { }\n"),
+              BOTH("main.rig:2:5", "N", "1") BOTH("main.rig:4:5", "M", "2"));
+#undef BOTH
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nS :: struct { a: [Text]u8; }\n#if size_of(S) == 1 { }\n"
+                           "#if true { Text :: 3; }\nmain :: () { }\n"),
+              "main.rig:2:19: 'Text' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // A name that is a built-in type's the same, and a broken declaration's,
+    // whose syntax error is the one said.
+    CHECK_STR(check_scoped(&a, dir, "#if true { u8 :: true; }\n#if u8 { }\nmain :: () { }\n"),
+              "main.rig:2:5: 'u8' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#if true { N :: 3 4; }\n#if N { }\nmain :: () { }\n"),
+              "main.rig:2:19: expected ';', found integer literal\n");
+    // The import's N is an alias that names a constant, a mistake a program is
+    // told once, at its first use: the module's own, as main.rig's is of a
+    // name that changed.
+    write_scope_module(&a, dir, "alias", "module.rig", "Q :: 3;\nA :: Q;\n");
+    write_scope_module(&a, dir, "same", "module.rig", "#import \"alias\";\n#if size_of(A) == 1 { }\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"alias\";\n#if true { A :: 4; }\n#if size_of(A) == 1 { }\n#import \"same\";\n"
+                           "main :: () { }\n"),
+              "main.rig:3:13: 'A' is declared in a top-level #if, so it can't decide another top-level #if\n"
+              "modules/same/module.rig:2:13: 'A' is not a type\n");
+    // Nothing changed: the condition's error is said.
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#if false { N :: true; }\n#if N { }\nmain :: () { }\n"),
+              "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n");
+    arena_free(&a);
+}
+
+TEST(a_condition_and_a_named_import) {
+    // A named import's name is its own scope's, so one of a module a branch
+    // imports is unknown, as with the #import outside. What a module's own
+    // #ifs declare is a branch's when it's reached by name, as it is
+    // reached plainly (issue #444).
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_condition_and_a_named_import");
+    write_scope_module(&a, dir, "config", "module.rig",
+                       "#if false { GIVEN :: true; Byte :: u8; Box :: struct (T: Type) { v: T; } J :: #import \"m\"; "
+                       "OWN :: 3; }\n#scope_module\n#if true { HID :: true; }\nOWN :: true;\n");
+    write_scope_module(&a, dir, "sound", "module.rig", "C :: #import \"config\";\n");
+    write_scope_module(&a, dir, "loud", "module.rig", "#if true { C :: #import \"config\"; }\n");
+    write_scope_module(&a, dir, "taken", "module.rig", "#if true { #load \"part.rig\"; }\n");
+    write_scope_module(&a, dir, "taken", "part.rig", "GIVEN :: true;\n");
+    write_scope_module(&a, dir, "user", "module.rig", "C :: #import \"taken\";\n#if C.GIVEN { }\n");
+    const char *const programs[][2] = {
+        {"#if true { #import \"sound\"; }\n#if C.OWN { }", "main.rig:2:5: unknown identifier 'C'\n"},
+        {"#import \"sound\";\n#if C.OWN { }", "main.rig:2:5: unknown identifier 'C'\n"},
+        {"#import \"loud\";\n#if size_of(C.Byte) == 1 { }", "main.rig:2:13: unknown identifier 'C'\n"},
+        {"C :: #import \"config\";\n#if C.GIVEN { }",
+         "main.rig:2:7: 'GIVEN' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        {"C :: #import \"config\";\n#if size_of(C.Byte) == 1 { }",
+         "main.rig:2:15: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        {"C :: #import \"config\";\n#if size_of(C.Box(int)) == 8 { }",
+         "main.rig:2:15: 'Box' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        // From a file that a branch of the module, taken already, loads.
+        {"#import \"taken\";\n#import \"user\";",
+         "modules/user/module.rig:2:7: 'GIVEN' is loaded by a #load in a top-level #if, so it can't decide another "
+         "top-level #if\n"},
+        {"C :: #import \"config\";\n#if C.HID { }", "main.rig:2:7: 'HID' isn't one of config's public names\n"},
+        {"C :: #import \"config\";\n#if C.J { }", "main.rig:2:7: 'J' isn't one of config's public names\n"},
+        // Hidden outside every #if, whatever a branch not taken declares.
+        {"C :: #import \"config\";\n#if C.OWN { }",
+         "main.rig:2:7: 'OWN' isn't one of config's public names; it's #scope_module, at "
+         "DIR/modules/config/module.rig:4:1\n"},
+        {"C :: #import \"config\";\n#if C.NONE { }", "main.rig:2:7: 'NONE' isn't one of config's public names\n"},
+        {"C :: #import \"config\";\n#if true { NONE :: true; }\n#if C.NONE { }",
+         "main.rig:3:7: 'NONE' isn't one of config's public names\n"},
+        // In a body it's what it is once the #ifs are decided.
+        {"C :: #import \"config\";\nf :: () { x := C.GIVEN; }",
+         "main.rig:2:18: 'GIVEN' isn't one of config's public names\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof programs / sizeof *programs); i++) {
+        CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%s\nmain :: () { }\n", programs[i][0]))),
+                  programs[i][1]);
+    }
+    arena_free(&a);
+}
+
+TEST(a_condition_names_two_modules_in_load_order) {
+    // m comes first in load order, though n is read before any branch is
+    // taken (issue #444): a condition says so as a body does, once, and
+    // what else is wrong is still said.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_condition_names_two_modules");
+    write_scope_module(&a, dir, "m", "module.rig", "DEBUG :: true;\nN :: 3;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "DEBUG :: false;\n");
+    const char *both = "'DEBUG' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
+                       "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";";
+    CHECK_STR(check_scoped(&a, dir,
+                           "#if true { #import \"m\"; }\n#if DEBUG { }\n#import \"n\";\n#import \"m\";\n"
+                           "main :: () { x := DEBUG; y : int = \"a\"; }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:2:5: %s\nmain.rig:5:19: %s\nmain.rig:5:36: a value of type "
+                                                "'string' doesn't convert to 'int' implicitly\n", both, both)));
+    // Beside a name that changed.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#if true { #import \"m\"; N :: true; }\n#if N { }\n#if DEBUG { }\n#import \"n\";\n"
+                           "#import \"m\";\nmain :: () { }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:2:5: 'N' is declared in a top-level #if, so it can't decide "
+                                                "another top-level #if\nmain.rig:3:5: %s\n", both)));
+    // One that a branch then settles is said as the condition said it.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\"; #import \"n\";\n#if DEBUG { }\n#if true { DEBUG :: true; }\nmain :: () { }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:2:5: %s\n", both)));
     arena_free(&a);
 }
 

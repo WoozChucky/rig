@@ -890,10 +890,29 @@ static void look_in_imports(Checker *c, Array<s32> *imports, String name, Import
     }
 }
 
+// Whether position `at` is in the text from `start` to just before `end`.
+static bool within(Checker *c, Position at, Position start, Position end) {
+    return at.file == start.file && !ast_before(c->file, at, start) && ast_before(c->file, at, end);
+}
+
+static bool same_position(Position a, Position b) {
+    return a.file == b.file && a.line == b.line && a.col == b.col;
+}
+
+// Notes that a decider found `decl` for `name` at `at`, null for the
+// built-in type of that name, for check_decided_names to look up again.
+static void note_decided_name(Checker *c, String name, Position at, Ast *decl) {
+    array_add(&c->file->decided_names, {name, at, decl, -1, false});
+}
+
 // What `name` at `at` means, the imports having it (`found`, its first set):
 // that one; of two, neither, which is said, or the first when quiet.
 static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet, Imported_Name *found) {
     if (found->second && !quiet) {
+        // Said again at the end, in load order (check_decided_names).
+        if (c->deciding && !check_said_ambiguous(c, at)) {
+            array_add(&c->file->decided_names, {name, at, nullptr, c->diag->messages.count, false});
+        }
         say_ambiguous(c, name, at, found->first, found->second);
         return nullptr;
     }
@@ -901,7 +920,7 @@ static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet
     // Nothing found elsewhere can change so: a second declaration of a name
     // in its own set is an error of its own (declare_top_level), as one of
     // Preload's names is.
-    if (c->deciding) array_add(&c->file->decided_names, {name, at, found->first});
+    if (c->deciding) note_decided_name(c, name, at, found->first);
     return found->first;
 }
 
@@ -1115,7 +1134,9 @@ static Ast *find_name(Checker *c, String name, Position at) {
 // none, is freed here. After those fields, before the top level, are the
 // bindings of the instance being checked (spec 7.11), as for find_name. A
 // constant that is an alias (spec 3.22), local or top-level, is found as
-// its Ast_Alias, as find_name finds it (alias_in_place).
+// its Ast_Alias, as find_name finds it (alias_in_place). A built-in type's
+// name that a decider finds nowhere means the type, unless a branch gives it
+// a declaration: that's noted (check_decided_names).
 Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through) {
     Using_Name own;
     Using_Name *walk = through ? through : &own;
@@ -1142,7 +1163,11 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through) {
     }
     if (shadow_unsure(c, name, true, -1)) return nullptr;
     Ast *found = check_top_level_name(c, name, at);
-    if (!found) return nullptr;
+    if (!found) {
+        bool the_type = c->deciding && type_from_name(name) && !check_said_ambiguous(c, at);
+        if (the_type) note_decided_name(c, name, at, nullptr);
+        return nullptr;
+    }
     if (found->kind == AST_VAR || found->kind == AST_CONST) resolve_global(c, found);
     return alias_in_place(found);
 }
@@ -1205,6 +1230,7 @@ void report_not_public(Checker *c, Ast_Load *module, String name, Position at) {
         }
         what = "#scope_file";
     }
+    if (!hidden && c->deciding && check_in_a_branch(c, name, at, scope)) return;
     if (!hidden && lost_declarations(c, scope)) return;  // what it lacks may declare it
     if (!hidden) {
         diag_error(c->diag, at, "'" STR_FMT "' isn't one of " STR_FMT "'s public names", STR_ARG(name),
@@ -3263,6 +3289,34 @@ static bool check_if_condition(Checker *c, Ast *condition) {
     return true;
 }
 
+// Withdraws the errors of a condition, `failed`, that are said of a name
+// that means something else now (Decided_Name.changed): one said at the
+// name, one said of a value it's written in (its range, Diagnostic.end),
+// and one said at the condition's own operator, the `==` of N == true, when
+// the name is anywhere in the condition. The others stay: another
+// mistake's, and those that nothing so plain ties to the name, said at an
+// operator further in, or of a constant whose value names it.
+static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
+    Ast *condition = failed->condition;
+    Array<Decided_Name> &names = c->file->decided_names;
+    // Mostly none has changed, and then there's nothing to look for.
+    while (failed->noted < failed->noted_end && !names[failed->noted].changed) failed->noted++;
+    for (s64 m = failed->said; m < failed->said_end; m++) {
+        Diagnostic *said = &c->diag->messages[m];
+        Position at = said->pos, start = at, end = said->end.line ? said->end : at;
+        if (same_position(at, condition->pos)) {
+            start = condition->start;
+            end = condition->span_end;
+        }
+        for (s64 i = failed->noted; i < failed->noted_end; i++) {
+            Decided_Name *name = &names[i];
+            if (!name->changed || !(same_position(name->at, at) || within(c, name->at, start, end))) continue;
+            array_add(&c->withdrawn_messages, m);
+            break;
+        }
+    }
+}
+
 // Decides the chain `first` begins: each arm's condition in order until one
 // is true, whose then_block is taken; none true, the last else (or none).
 // Conditions after the true one aren't checked: they belong to what isn't
@@ -3279,7 +3333,13 @@ static void decide_if(Checker *c, Ast_If_Directive *first) {
     while (part && part->kind == AST_IF_DIRECTIVE) {
         Ast_If_Directive *arm = (Ast_If_Directive *)part;
         first->checked++;
-        if (!check_if_condition(c, arm->condition)) {
+        s64 noted = c->file->decided_names.count, said = c->diag->messages.count;
+        bool worked_out = check_if_condition(c, arm->condition);
+        if (c->deciding && c->diag->messages.count > said) {
+            array_add(&c->file->failed_conditions, {arm->condition, noted, c->file->decided_names.count, said,
+                                                    c->diag->messages.count});
+        }
+        if (!worked_out) {
             first->failed = true;
             for (Ast *rest = ast_next_arm(arm); rest && in_shadow(c); rest = ast_next_arm(rest)) {
                 first->checked++;
@@ -6375,6 +6435,7 @@ static void free_checker_fields(Checker *c) {
     for (s64 i = 0; i < c->file_imports.count; i++) array_free(&c->file_imports[i]);
     array_free(&c->file_imports);
     table_free(&c->ambiguous);
+    array_free(&c->withdrawn_messages);
     array_free(&c->unsized_c_parts);
     array_free(&c->scopes);
     array_free(&c->scope_owners);
@@ -6521,7 +6582,7 @@ static bool seen_from(Checker *c, Ast *decl, Position at) {
     s32 scope = check_scope_of(c, file), at_scope = check_scope_of(c, at.file);
     Visibility v = ast_visibility(decl);
     if (scope == at_scope) return v != VISIBILITY_FILE;
-    if (!public_in(v, scope)) return false;
+    if (decl->kind == AST_LOAD || !public_in(v, scope)) return false;  // a named import isn't passed on
     if (scope == c->file->preload_scope) return true;
     for (s64 i = 0; i < c->file->loads.count; i++) {
         Ast_Load *load = c->file->loads[i];
@@ -6647,7 +6708,8 @@ static void index_branches(Checker *c) {
 // (check_decided_names), as of any an import had.
 static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet) {
     // A built-in type's name, which a constant may have too, means the type
-    // here, as when a branch declares the constant (report_undeclared).
+    // here, and is refused at the end if it doesn't in a body
+    // (check_decided_names).
     if (type_from_name(name)) return nullptr;
     index_branches(c);
     s32 scope = check_scope_of(c, at.file);
@@ -6700,16 +6762,29 @@ static Ast_Load *reached_through(Checker *c, s32 file) {
     return nullptr;
 }
 
+// Whether top-level declaration `decl` is written in a branch: inside one
+// of the top-level #if chains, each of which holds those nested in it.
+static bool written_in_a_branch(Checker *c, Ast *decl) {
+    Array<Ast_If_Directive *> &ifs = c->file->ifs;
+    for (s64 i = 0; i < ifs.count; i++) {
+        if (within(c, decl->pos, ifs[i]->start, ifs[i]->span_end)) return true;
+    }
+    return false;
+}
+
 // Says that `name`, written at `at` where a top-level #if's condition reads
 // it, can't decide one: a branch declares it (spec 4.9). `joined` is its
 // declaration when that joined the top level, null when it's only written
 // in a branch. One that joined from a file a branch's #load or #import read
 // (reached_through) isn't written in the #if, so the message says how it
 // came, "'LEVEL' is imported by an #import in a top-level #if" or "is
-// loaded by a #load in a top-level #if"; the rule is the same.
-static void say_in_a_branch(Checker *c, String name, Position at, Ast *joined) {
+// loaded by a #load in a top-level #if"; the rule is the same. So is one
+// that's declared outside every #if when a branch's #import, or one in a
+// file a branch read, is what shows it (`shown`), as a built-in type's may be.
+static void say_in_a_branch(Checker *c, String name, Position at, Ast *joined, bool shown) {
     Ast_Load *through = joined ? reached_through(c, joined->pos.file) : nullptr;
-    const char *how = !through ? "declared" : through->imports >= 0 ? "imported by an #import" : "loaded by a #load";
+    bool imported = through ? through->imports >= 0 : shown;
+    const char *how = imported ? "imported by an #import" : through ? "loaded by a #load" : "declared";
     diag_error(c->diag, at, "'" STR_FMT "' is %s in a top-level #if, so it can't decide another top-level #if",
                STR_ARG(name), how);
 }
@@ -6720,8 +6795,9 @@ static void say_in_a_branch(Checker *c, String name, Position at, Ast *joined) {
 // those written in a branch. Only those the use at `at` would see count
 // (seen_from), so one it doesn't see is passed over for the next: a name
 // only another scope, or another file's #scope_file, declares is no name of
-// at's, and is unknown there.
-bool check_in_a_branch(Checker *c, String name, Position at) {
+// at's, and is unknown there. Of a module's name, C.x, those that are among
+// the public names of its scope, `module`, count.
+bool check_in_a_branch(Checker *c, String name, Position at, s32 module) {
     index_branches(c);
     Branch_Names *n = &c->branch_names;
     bool found = false;
@@ -6729,52 +6805,81 @@ bool check_in_a_branch(Checker *c, String name, Position at) {
     for (s32 place = 0; place < BRANCH_NAME_PLACE_COUNT && !found; place++) {
         Branch_Declarations *same = table_get(&n->places[place], name);
         for (s32 i = same ? same->first : -1; i >= 0 && !found; i = n->declarations[i].next) {
-            found = seen_from(c, n->declarations[i].decl, at);
-            if (found && place != BRANCH_NAME_WRITTEN) joined = n->declarations[i].decl;
+            Ast *decl = n->declarations[i].decl;
+            found = module < 0 ? seen_from(c, decl, at)
+                               : check_scope_of(c, decl->pos.file) == module && decl->kind != AST_LOAD &&
+                                     public_in(ast_visibility(decl), module);
+            if (found && place != BRANCH_NAME_WRITTEN) joined = decl;
         }
     }
-    if (found) say_in_a_branch(c, name, at, joined);
+    if (found) say_in_a_branch(c, name, at, joined, false);
     return found;
 }
 
 // First in check(), once the whole program's names are declared: looks up
 // again, from the same places, the names a decider found among the imports'
-// (Ast_File.decided_names). A decider knows only what's outside every
-// top-level #if, so a branch taken may have declared a name an import had,
-// which hides the import's, or imported a second module that has it. The
-// #if, and the types and constants its condition reached, were then worked
-// out with one meaning, and the rest of the program would be with another
-// (issue #436). That is what check_in_a_branch says of a name found
+// or, in an expression, took for a built-in type's (Ast_File.decided_names).
+// A decider knows only what's outside every top-level #if, so a branch taken
+// may have declared a name an import had, which hides the import's, or
+// imported a second module that has it; or given the program a declaration
+// called u8, which u8 in an expression means then (spec 5.20, issue #449).
+// The #if, and the types and constants its condition reached, were then
+// worked out with one meaning, and the rest of the program would be with
+// another (issue #436). That is what check_in_a_branch says of a name found
 // nowhere outside the #ifs (say_in_a_branch), or, of two imports', what any
 // use of it is told (say_ambiguous), at the first use of the import's
-// declaration a condition reached, once however many reached it.
+// declaration, or of the type, a condition reached, once however many
+// reached it.
 //
 // The branches taken were picked on a meaning the name doesn't have, so
 // this isn't the program that was written, and nothing found wrong in it
-// from here on is said (Checker.kept_messages), nor any of its code run. A
-// name whose new declaration is in the import's own scope, or that now has
-// none, was declared twice there, and a broken one had a syntax error: said
-// already, both.
+// from here on is said (Checker.kept_messages), nor any of its code run. Nor
+// is what a condition said of the name's old value, "the condition of '#if'
+// must be a bool, not 'int'" of an import's int (issue #445;
+// withdraw_failed_condition says which errors those are). A name whose new
+// declaration is in the import's own scope, or that now has none, was
+// declared twice there, and a broken one had a syntax error: said already,
+// both. An alias can't be called u8, which check_const_value says.
 static void check_decided_names(Checker *c) {
     Array<Decided_Name> *names = &c->file->decided_names;
-    Table<bool> said = {};  // the imports' declarations something was said of, by their addresses
+    // What something was said of: the declarations, by their addresses, and
+    // the built-in types' names, as float and float32 are one type.
+    Table<bool> said = {};
     for (s64 i = 0; i < names->count; i++) {
         Decided_Name *read = &(*names)[i];
-        if (table_get(&said, pointer_key((const void *const *)&read->decl))) continue;
+        String meant = read->decl ? pointer_key((const void *const *)&read->decl) : read->name;
+        s64 before = c->diag->messages.count;
         Ast *now = check_top_level_name(c, read->name, read->at);
-        if (now == read->decl) continue;
-        if (now) {
-            if (check_scope_of(c, now->pos.file) == check_scope_of(c, read->decl->pos.file)) continue;
-            if (is_broken_entry(now)) continue;
-            say_in_a_branch(c, read->name, read->at, now);
-        } else if (!check_said_ambiguous(c, read->at)) {
+        if (read->ambiguous >= 0) {
+            // Said by a decider, in the order the files were read: it says
+            // what was said now, in load order (issue #444).
+            if (before < c->diag->messages.count) {
+                c->diag->messages[read->ambiguous].message = c->diag->messages[before].message;
+                array_add(&c->withdrawn_messages, before);
+            }
             continue;
         }
-        table_put(&said, pointer_key((const void *const *)&read->decl), true);
+        if (now ? now == read->decl : !check_said_ambiguous(c, read->at)) continue;
+        if (now) {
+            if (read->decl && check_scope_of(c, now->pos.file) == check_scope_of(c, read->decl->pos.file)) continue;
+            if (!read->decl && now->kind == AST_CONST && may_be_alias(c, (Ast_Const *)now)) continue;
+        }
+        read->changed = true;
+        if (now && is_broken_entry(now)) continue;
+        if (table_get(&said, meant)) {
+            // Two imports' name is told at each use looked up: once here.
+            if (before < c->diag->messages.count) array_add(&c->withdrawn_messages, before);
+            continue;
+        }
+        if (now) say_in_a_branch(c, read->name, read->at, now, !read->decl && !written_in_a_branch(c, now));
+        table_put(&said, meant, true);
         c->kept_messages = c->diag->messages.count;
         c->file->no_compile_time_code = true;
     }
+    Array<Failed_Condition> *failed = &c->file->failed_conditions;
+    for (s64 i = 0; i < failed->count; i++) withdraw_failed_condition(c, &(*failed)[i]);
     table_free(&said);
+    array_free(failed);
     array_free(names);
 }
 
@@ -6858,9 +6963,10 @@ static Ast_Const *follow_alias(Checker *c, Ast_Const *k, Ast_Const **alias) {
 // Checker.kept_messages on, whatever it says, is withdrawn before them, so
 // no note goes because of one, when a name that decided a top-level #if
 // means something else now: the program they're about isn't the one written
-// (check_decided_names). Frees the list. Returns how many notes it withdrew
-// were said before check() began, index < said_before: a decider's, which
-// check()'s return leaves out.
+// (check_decided_names). So are Checker.withdrawn_messages, the conditions'
+// errors about such a name among them. Frees the list. Returns how many of
+// the messages it withdrew were said before check() began, index
+// < said_before: a decider's, which check()'s return leaves out.
 static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     Ast_File *file = c->file;
     Diagnostics *d = c->diag;
@@ -6877,6 +6983,13 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     for (s64 m = 0; m < d->messages.count; m++) {
         array_add(&note_of, nullptr);
         array_add(&withdraw, false);
+    }
+    // What a condition said of a name that means something else now, and an
+    // ambiguity's second message. Before the notes, so an alias keeps the
+    // first of those left. Those from kept_messages on are gone already.
+    for (s64 i = 0; i < c->withdrawn_messages.count; i++) {
+        s64 m = c->withdrawn_messages[i];
+        if (m < d->messages.count) withdraw[m] = true;
     }
     for (s64 i = 0; i < notes->count; i++) note_of[(*notes)[i].message] = (*notes)[i].constant;
     // Each constant's answer, by its address and the chain of the instance
@@ -7190,9 +7303,10 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // Last, the notes that repeat a constant's own mistake, or an alias's
     // first note, are withdrawn, the ones a decider said too: its notes
     // wait for this. So is all that was said after a name that decided a
-    // top-level #if was found to mean something else (check_decided_names).
-    // A note the decider said was counted in errors_before, so it's added
-    // back: check() says whether it said an error of its own.
+    // top-level #if was found to mean something else (check_decided_names),
+    // and what the conditions said of such a name. A message the decider
+    // said was counted in errors_before, so it's added back: check() says
+    // whether it said an error of its own.
     s64 withdrawn_before = withdraw_repeated_not_a_type(&c, said_before);
     d->at_exit = nullptr;
     d->at_exit_data = nullptr;

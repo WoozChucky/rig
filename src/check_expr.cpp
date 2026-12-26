@@ -1238,7 +1238,8 @@ static void report_type_as_value(Checker *c, Ast_Name *name) {
 // though not in a default value, which can't name its fields (spec 7.2).
 // A decider says first whether a top-level #if's branch declares it
 // (check_in_a_branch); not for a built-in type's name, which means the
-// built-in type there, even when a branch declares a constant of that name.
+// built-in type there: that a branch has a declaration of that name is said
+// once every #if is decided (checker.cpp's check_decided_names).
 static void report_undeclared(Checker *c, Ast_Name *name, bool called) {
     if (name->module) {
         // J.x, x none of J's module's public names, a built-in type's
