@@ -6794,11 +6794,9 @@ static bool inside_declaration(Position at, Ast_Const *k) {
 // is withdrawn only for another that says the same mistake, so k's answer
 // doesn't wait on it, nor is it k's own note, k having none. A note of a
 // constant with no type, k's or another's, isn't k's mistake. note_of[m] is
-// the constant message m is a note of, null for any other message. Only the
-// first `kept` messages count: the others are withdrawn, whatever they say
-// (Checker.kept_messages), so a note that repeats one is all that says it.
-static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, s64 kept, Ast_Const *k, String instance) {
-    for (s64 m = 0; m < kept; m++) {
+// the constant message m is a note of, null for any other message.
+static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, Ast_Const *k, String instance) {
+    for (s64 m = 0; m < d->messages.count; m++) {
         Diagnostic *said = &d->messages[m];
         bool same_instance = !said->context.count || string_eq(said->context, instance);
         bool a_mistake = !note_of[m] || note_of[m]->type;
@@ -6857,23 +6855,28 @@ static Ast_Const *follow_alias(Checker *c, Ast_Const *k, Ast_Const **alias) {
 // are one mistake: only the first keeps its message, in the order they're
 // printed in, whatever order the checker met them in, and of two at one
 // place, in two instances, the one said first. Every message from
-// Checker.kept_messages on, whatever it says, is withdrawn with them, when
-// a name that decided a top-level #if means something else now: the program
-// they're about isn't the one written (check_decided_names). Frees the
-// list. Returns how many notes it withdrew were said before check() began,
-// index < said_before: a decider's, which check()'s return leaves out.
+// Checker.kept_messages on, whatever it says, is withdrawn before them, so
+// no note goes because of one, when a name that decided a top-level #if
+// means something else now: the program they're about isn't the one written
+// (check_decided_names). Frees the list. Returns how many notes it withdrew
+// were said before check() began, index < said_before: a decider's, which
+// check()'s return leaves out.
 static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     Ast_File *file = c->file;
     Diagnostics *d = c->diag;
     Array<Constant_Not_A_Type> *notes = &file->constants_not_types;
     Array<Ast_Const *> note_of = {};
     Array<bool> withdraw = {};
-    s64 kept_messages = c->kept_messages ? c->kept_messages : d->messages.count;
+    if (c->kept_messages) {
+        d->error_count -= d->messages.count - c->kept_messages;
+        d->messages.count = c->kept_messages;
+        while (notes->count && (*notes)[notes->count - 1].message >= c->kept_messages) notes->count--;
+    }
     array_reserve(&note_of, d->messages.count);
     array_reserve(&withdraw, d->messages.count);
     for (s64 m = 0; m < d->messages.count; m++) {
         array_add(&note_of, nullptr);
-        array_add(&withdraw, m >= kept_messages);
+        array_add(&withdraw, false);
     }
     for (s64 i = 0; i < notes->count; i++) note_of[(*notes)[i].message] = (*notes)[i].constant;
     // Each constant's answer, by its address and the chain of the instance
@@ -6883,6 +6886,7 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     Table<bool> own_mistake = {};
     Arena keys = arena_make();
     Array<u8> key = {};
+    Table<s64> first = {};  // the note each alias at fault keeps, by the alias's address
     for (s64 i = 0; i < notes->count; i++) {
         s64 message = (*notes)[i].message;
         String instance = d->messages[message].context;
@@ -6894,24 +6898,17 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
         for (Ast_Const *constant : repeated) {
             // A value, whatever its mistakes, has none its notes repeat, and
             // nor has a constant still under way, which only a #run's exit()
-            // leaves so (withdraw_at_exit): its type isn't known yet. The
-            // loop below still keeps one note of an alias.
+            // leaves so (withdraw_at_exit): its type isn't known yet.
             if (constant->type || constant->resolve == RESOLVE_UNDER_WAY) continue;
             key.count = 0;
             String address = pointer_key((const void *const *)&constant);
             for (s64 b = 0; b < address.count; b++) array_add(&key, address.data[b]);
             for (s64 b = 0; b < instance.count; b++) array_add(&key, instance.data[b]);
             bool *known = table_get(&own_mistake, {key.data, key.count});
-            bool own = known ? *known : holds_own_mistake(d, note_of, kept_messages, constant, instance);
+            bool own = known ? *known : holds_own_mistake(d, note_of, constant, instance);
             if (!known) table_put(&own_mistake, string_copy(&keys, {key.data, key.count}), own);
             if (own) withdraw[message] = true;
         }
-    }
-    Table<s64> first = {};  // the note each alias at fault keeps, by the alias's address
-    for (s64 i = 0; i < notes->count; i++) {
-        s64 message = (*notes)[i].message;
-        Ast_Const *alias;
-        follow_alias(c, (*notes)[i].constant, &alias);
         if (!alias || withdraw[message]) continue;
         String address = pointer_key((const void *const *)&alias);
         s64 *kept = table_get(&first, address);
@@ -6940,17 +6937,18 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
 
 // Diagnostics.at_exit while check() runs. A #run's code that calls C's
 // exit() ends the process inside check(), and the messages found by then
-// are printed as it ends (diag_print_at_exit): the notes that repeat a
-// constant's own mistake are withdrawn first, as check()'s end would, but
-// the answer comes from the state reached by then, not a finished check's.
+// are printed as it ends (diag_print_at_exit): the notes that repeat
+// another message are withdrawn first, as check()'s end would, but the
+// answer comes from the state reached by then, not a finished check's.
 // A constant not worked out yet has said no mistake of its own, and one
 // still under way, the #run perhaps in its value, may yet get a type, as
 // `X :: (300 + cast(u8) 0) + #run stop();` would: the notes of both stay
-// (of an alias's, only the first, as at check()'s end).
-// So may a note of a constant worked out whose only mistake is a note of
-// one not worked out yet, `X :: cast(Y) 1;` with `Y :: 5;` after the
-// #run: Y has no type yet, so that note isn't X's own mistake, though a
-// finished check, Y typed, would take it as one and withdraw X's notes.
+// (of an alias's, only the first, as at check()'s end, but an alias not
+// worked out yet isn't followed to the one it names). So may a note of a
+// constant worked out whose only mistake is a note of one not worked out
+// yet, `X :: cast(Y) 1;` with `Y :: 5;` after the #run: Y has no type yet,
+// so that note isn't X's own mistake, though a finished check, Y typed,
+// would take it as one and withdraw X's notes.
 // A note may stay here that a finished check would withdraw, then, but
 // keeping an under-way constant's notes lets none go that it would keep.
 static void withdraw_at_exit(void *checker) {
@@ -7189,12 +7187,12 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
         if (!m->body) diag_error(d, m->pos, "'main' must have a body: it's where the program starts");
     }
 
-    // Last, the notes that repeat a constant's own mistake are withdrawn,
-    // the ones a decider said too: its notes wait for this. So is all that
-    // was said after a name that decided a top-level #if was found to mean
-    // something else (check_decided_names). A note the decider said was
-    // counted in errors_before, so it's added back: check() says whether it
-    // said an error of its own.
+    // Last, the notes that repeat a constant's own mistake, or an alias's
+    // first note, are withdrawn, the ones a decider said too: its notes
+    // wait for this. So is all that was said after a name that decided a
+    // top-level #if was found to mean something else (check_decided_names).
+    // A note the decider said was counted in errors_before, so it's added
+    // back: check() says whether it said an error of its own.
     s64 withdrawn_before = withdraw_repeated_not_a_type(&c, said_before);
     d->at_exit = nullptr;
     d->at_exit_data = nullptr;

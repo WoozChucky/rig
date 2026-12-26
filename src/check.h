@@ -129,7 +129,7 @@ struct Checker {
                                         // import, each once, never its own; a file past its end has none
     s64 top_level_names;                // how many names those tables hold together: how long a chain of
                                         // aliases may be before it goes round a circle (may_be_alias,
-                                        // type_by_name)
+                                        // type_by_name, follow_alias)
     Table<bool> ambiguous;              // the uses an ambiguity was said at (check_top_level_name), by
                                         // their positions' bytes: each said once, and the use then means
                                         // nothing, with nothing more said (check_said_ambiguous)

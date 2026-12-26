@@ -87,7 +87,7 @@ struct Diagnostics {
     void (*at_exit)(void *data);  // called with at_exit_data by the atexit handler
                                   // (diag_print_at_exit) before it sorts and prints the messages;
                                   // null: nothing. check() sets it while it runs, to withdraw first
-                                  // the notes that repeat a constant's own mistake (checker.cpp's
+                                  // the notes that repeat another message (checker.cpp's
                                   // withdraw_at_exit)
     void *at_exit_data;
 };
