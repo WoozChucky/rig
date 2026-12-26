@@ -21173,6 +21173,8 @@ TEST(a_condition_and_a_named_import) {
          "main.rig:2:7: 'OWN' isn't one of config's public names; it's #scope_module, at "
          "DIR/modules/config/module.rig:4:1\n"},
         {"C :: #import \"config\";\n#if C.NONE { }", "main.rig:2:7: 'NONE' isn't one of config's public names\n"},
+        {"C :: #import \"config\";\n#if true { NONE :: true; }\n#if C.NONE { }",
+         "main.rig:3:7: 'NONE' isn't one of config's public names\n"},
         // In a body it's what it is once the #ifs are decided.
         {"C :: #import \"config\";\nf :: () { x := C.GIVEN; }",
          "main.rig:2:18: 'GIVEN' isn't one of config's public names\n"},
@@ -21205,6 +21207,10 @@ TEST(a_condition_names_two_modules_in_load_order) {
                            "#import \"m\";\nmain :: () { }\n"),
               string_cstr(&a, string_printf(&a, "main.rig:2:5: 'N' is declared in a top-level #if, so it can't decide "
                                                 "another top-level #if\nmain.rig:3:5: %s\n", both)));
+    // One that a branch then settles is said as the condition said it.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\"; #import \"n\";\n#if DEBUG { }\n#if true { DEBUG :: true; }\nmain :: () { }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:2:5: %s\n", both)));
     arena_free(&a);
 }
 
