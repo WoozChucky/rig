@@ -407,6 +407,40 @@ TEST(llvm_refuses_a_frame_too_big) {
     arena_free(&a);
 }
 
+TEST(llvm_names_the_function_whose_frame_is_too_big) {
+    // A function the optimiser made under a name of its own, as one renamed
+    // stands for here, is no procedure's: the error says that name, and has
+    // no place.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    String object = str(".build/llvm-frame-named.o");
+    for (int renamed = 0; renamed < 2; renamed++) {
+        Backend b = {};
+        String error = {}, said = {};
+        Ir_Module *m = lower_source(&a, "apply :: () { x: [3000000000]u8 = ---; x[0] = 1; } main :: () { apply(); }");
+        CHECK(backend_build(&b, m, target_host(), false, &a, &error));
+        const char *name = renamed ? "apply.specialized.1" : "apply";
+        LLVMSetValueName2(LLVMGetNamedFunction(b.module, "apply"), name, strlen(name));
+        limit_frames(&b);
+        Diagnostics d = {};
+        Emission emission = {&b, m, &said, &d};
+        LLVMContextSetDiagnosticHandler(b.context, take_diagnostic, &emission);
+        char *message = nullptr;
+        CHECK(!LLVMTargetMachineEmitToFile(b.machine, b.module, (char *)string_cstr(&a, object), LLVMObjectFile,
+                                           &message));
+        if (message) LLVMDisposeMessage(message);
+        String expected = string_printf(&a, "'%s' needs more than 2147483520 bytes of stack for its variables, the "
+                                            "most a procedure can have", name);
+        CHECK_STR(said, string_cstr(&a, expected));
+        String reported = renamed ? String{} : string_printf(&a, "1:15: " STR_FMT "\n", STR_ARG(expected));
+        CHECK_STR(messages(&a, &d), string_cstr(&a, reported));
+        diag_free(&d);
+        backend_free(&b);
+    }
+    os_remove_tree(object);
+    arena_free(&a);
+}
+
 TEST(llvm_says_what_it_doesnt_know_in_llvms_words) {
     // Of what LLVM says while it writes the object, only a frame's size is
     // Rig's to say. Any other error must fail the build, as LLVM's own
