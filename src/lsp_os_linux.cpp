@@ -491,9 +491,13 @@ static void lsp_check_parent_gone(int) {
 
 // Takes the death signal, on a thread of its own, when the working thread
 // blocks it, as a #run's C may: the main thread blocks every signal while it
-// waits (os_run_on_stack), so rig lsp-check would run on for nobody.
-static void lsp_check_take_death_signal(void *) {
-    for (;;) pause();
+// waits (os_run_on_stack), so rig lsp-check would run on for nobody. The C
+// may take the signal itself too, with sigwait or a handler of its own, so
+// the thread also looks every second whether the parent is still the
+// server, whose pid `data` is.
+static void lsp_check_watch_server(void *data) {
+    while (getppid() == (pid_t)(intptr_t)data) sleep(1);
+    lsp_check_parent_gone(0);
 }
 
 void lsp_export_server_pid() {
@@ -531,19 +535,21 @@ bool lsp_check_stdio(Lsp_Check_Out **out) {
     // The other signals are the #run's, so the thread that takes this one,
     // and macOS's that waits for the parent's end, block them. A thread
     // starts with its creator's mask: they are blocked here first, as one
-    // that blocked them itself could take a signal before it did.
+    // that blocked them itself could take a signal before it did. The
+    // thread is started last: a server already gone is an error here.
     sigset_t others, before;
     sigfillset(&others);
     sigdelset(&others, SIGTERM);
     pthread_sigmask(SIG_SETMASK, &others, &before);
-    bool told = lsp_thread_start(lsp_check_take_death_signal, nullptr) && os_signal_when_parent_ends(SIGTERM);
+    bool told = os_signal_when_parent_ends(SIGTERM);
+    // An orphan's new parent is init, or a subreaper, so not always 1.
+    if (told && getppid() != server) {
+        errno = ESRCH;
+        told = os_fail();
+    }
+    told = told && lsp_thread_start(lsp_check_watch_server, (void *)(intptr_t)server);
     pthread_sigmask(SIG_SETMASK, &before, nullptr);
     if (!told) return false;
-    // An orphan's new parent is init, or a subreaper, so not always 1.
-    if (getppid() != server) {
-        errno = ESRCH;
-        return os_fail();
-    }
     fflush(stdout);
     int fd = fcntl(1, F_DUPFD_CLOEXEC, 3);
     if (fd < 0) return os_fail();

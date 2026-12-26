@@ -608,12 +608,13 @@ TEST(lsp_child_dies_with_the_server) {
     // unit-tests --run-child-and-wait, whose child, --lsp-child tell, sets
     // its stdout aside as rig lsp-check does (lsp_check_stdio), starts a
     // grandchild that sleeps for 30 seconds, writes both pids to a file,
-    // then sleeps for 30 seconds itself, every signal blocked on Linux, as
-    // a #run's C may block them (issue #418). On Windows the job's one handle
+    // then sleeps for 30 seconds itself. On Windows the job's one handle
     // closes with the server, and Windows then kills the job, both of them
     // (lsp_run_child's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). On Linux the
     // server's death is the child's SIGTERM (PR_SET_PDEATHSIG), which kills
-    // the child's process group, both of them.
+    // the child's process group, both of them; but here the child takes that
+    // signal with sigwait, as a #run's C may (issue #418), and it's the
+    // thread that looks for the server that kills the group.
     check_child_dies_with_its_runner("lsp_child_dies_with_the_server", nullptr);
 }
 

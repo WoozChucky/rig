@@ -369,9 +369,10 @@ static int helper_mode(int argc, char **argv) {
         //             (lsp_check_stdio: on Linux, the server's death taken
         //             as its own and its group's), then a grandchild
         //             started, --sleep 30, and both pids in FILE, a line
-        //             each, the child's first; then 30 seconds' sleep, with
-        //             every signal blocked, as a #run's C may block them
-        //             (Linux), then as echo, the input written on the
+        //             each, the child's first; then 30 seconds' sleep, on
+        //             Linux with every signal blocked and taken with
+        //             sigwait, as a #run's C may take them, the death
+        //             signal too, then as echo, the input written on the
         //             stdout kept;
         //   kept      as rig lsp-check starts, its stdout set aside, then,
         //             on the stdout kept, whether a program it starts (a
@@ -418,7 +419,15 @@ static int helper_mode(int argc, char **argv) {
 #endif
             String pids = string_printf(&a, "%llu\n%lld\n", (unsigned long long)os_process_id(), grandchild);
             if (!os_write_file(str(argv[3]), pids)) return 1;
+#ifdef _WIN32
             sleep_for = "30000";
+#else
+            alarm(30);
+            for (int taken = 0; taken != SIGALRM;) {
+                if (sigwait(&all, &taken) != 0) return 1;
+            }
+            sleep_for = "0";
+#endif
             mode = "sleep";
         }
         if (strcmp(mode, "kept") == 0) {
