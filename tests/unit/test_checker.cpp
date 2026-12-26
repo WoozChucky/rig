@@ -21313,6 +21313,21 @@ TEST(operators_compared_early_look_up_no_more) {
         }
         diag_free(&d);
     }
+
+    // Two generic ones are alike whatever they name their parameters, after
+    // a first that isn't: both are checked there, before G's value runs, and
+    // it never does.
+    CHECK_STR(check_with_preload(&a, "A :: struct { v: int; }\n"
+                                     "Box :: struct (T: Type) { v: T; }\n"
+                                     "G :: #run f(1);\n"
+                                     "f :: (x: $T) -> int { a: A; b := a - a; return 1 / (b - 1); }\n"
+                                     "operator - :: (a: A, b: A) -> int { return 1; }\n"
+                                     "operator - :: (a: Box($T), b: A) -> int { return 1; }\n"
+                                     "operator - :: (a: []T(int), b: Box($T)) -> int { return 1; }\n"
+                                     "operator - :: (a: []U(int), b: Box($U)) -> int { return 1; }\n"
+                                     "main :: () { }\n"),
+              "7:21: 'T' isn't generic, so it takes no arguments\n"
+              "8:21: 'U' isn't generic, so it takes no arguments\n");
     arena_free(&a);
 }
 
