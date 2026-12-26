@@ -350,6 +350,58 @@ TEST(table_spreads_short_and_numbered_keys) {
     arena_free(&keys);
 }
 
+// A thing that hangs off a hash tree's root, found by its number.
+struct Tree_Thing {
+    s64 number;
+    Tree_Thing *next[2];
+};
+
+// The link of the thing numbered `number`, hashed by `hash`, or the empty
+// one where it would go; *steps, how many others came before it.
+static Tree_Thing **tree_link(Tree_Thing **root, s64 number, u64 hash, s64 *steps) {
+    *steps = 0;
+    Tree_Thing **at = root;
+    while (*at && (*at)->number != number) {
+        at = hash_tree_next((*at)->next, &hash);
+        ++*steps;
+    }
+    return at;
+}
+
+TEST(a_hash_tree_finds_what_hangs_off_it) {
+    // Each of a thousand things is found again, in some tens of steps at
+    // most, and a number none has ends at an empty link.
+    static Tree_Thing things[1000] = {};
+    Tree_Thing *root = nullptr;
+    s64 steps = 0;
+    for (s64 i = 0; i < 1000; i++) {
+        things[i].number = i;
+        Tree_Thing **link = tree_link(&root, i, hash_add(0, (u64)i), &steps);
+        CHECK(!*link);
+        *link = &things[i];
+    }
+    s64 most = 0;
+    for (s64 i = 0; i < 1000; i++) {
+        CHECK(*tree_link(&root, i, hash_add(0, (u64)i), &steps) == &things[i]);
+        if (steps > most) most = steps;
+    }
+    CHECK(most < 40);
+    CHECK(!*tree_link(&root, 1000, hash_add(0, 1000), &steps));
+
+    // Things of one hash follow each other, past its 64 bits too.
+    static Tree_Thing alike[100] = {};
+    root = nullptr;
+    for (s64 i = 0; i < 100; i++) {
+        alike[i].number = i;
+        *tree_link(&root, i, ~0ull, &steps) = &alike[i];
+        CHECK_EQ(steps, i);
+    }
+    for (s64 i = 0; i < 100; i++) CHECK(*tree_link(&root, i, ~0ull, &steps) == &alike[i]);
+
+    // The order of the values a hash is made of counts.
+    CHECK(hash_add(hash_add(0, 1), 2) != hash_add(hash_add(0, 2), 1));
+}
+
 TEST(replacing_a_value_never_grows_the_table) {
     // A look inside: capacity is private, but growing on a replacement
     // would be wasted work, and would move every value for nothing.

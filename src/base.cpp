@@ -232,6 +232,11 @@ String pointer_key(const void *const *pointer) {
     return {(const u8 *)pointer, (s64)sizeof *pointer};
 }
 
+u64 hash_add(u64 hash, u64 value) {
+    hash = (hash ^ value) * 0x9E3779B97F4A7C15ull;
+    return hash ^ (hash >> 32);
+}
+
 // ---------------------------------------------------------------------------
 // Paths
 
