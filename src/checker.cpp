@@ -5703,49 +5703,20 @@ static Declared_Twice declared_twice(Checker *c, Ast_Proc *earlier, Ast_Proc *la
     return TWICE_NOT;
 }
 
-static bool is_name_byte(u8 b);
-
-// Whether generic operator proc declares a parameter `name`, $T in its types
-// or its own, read from the types as written: generic_parameters would look
-// up the structs they name.
-static bool declares_parameter(Checker *c, Ast_Proc *proc, String name) {
-    for (s64 i = 0; i < proc->params.count; i++) {
-        if (proc->params[i]->is_baked && string_eq(proc->params[i]->name, name)) return true;
-        String text = written_type_text(c, proc->params[i]->type_expr);
-        for (s64 at = 0; at < text.count; at++) {
-            if (text.data[at] != '$') continue;
-            s64 end = at + 1;
-            while (end < text.count && is_name_byte(text.data[end])) end++;
-            if (string_eq(string_slice(text, at + 1, end - at - 1), name)) return true;
-        }
-    }
-    return false;
-}
-
 // Operator proc's operands as a number, *key, the same for two declared
 // twice, whatever their order: the sum of each operand's hash. Its type is
 // hashed by its address: the one its parameter has, `checked`, or what its
 // name alone tells before that (operand_type_by_name). A generic's operand
-// has only its text: the name before the first '(', Vec for Vec($N), is
-// hashed, a generic struct's, which two alike both write, where the names of
-// their parameters, $N and $M, may differ (generic_operands_alike); or
-// nothing, for one with no '(', or whose name there is a parameter proc
-// declares (declares_parameter): the T of []T(int) beside Box($T), where one
-// alike may write U. False when an operand's type isn't told.
+// has only its text (generic_operands_key). False when an operand's type
+// isn't told.
 static bool operands_key(Checker *c, Ast_Proc *proc, bool checked, u64 *key) {
     *key = 0;
+    if (proc->is_generic) {
+        *key = generic_operands_key(c, proc);
+        return true;
+    }
     for (s64 i = 0; i < proc->params.count; i++) {
         Ast_Param *param = proc->params[i];
-        if (proc->is_generic) {
-            String text = written_type_text(c, param->type_expr);
-            s64 open = 0;
-            while (open < text.count && text.data[open] != '(') open++;
-            s64 start = open;
-            while (open < text.count && start > 0 && is_name_byte(text.data[start - 1])) start--;
-            String name = string_slice(text, start, open - start);
-            if (!declares_parameter(c, proc, name)) *key += hash_string(name);
-            continue;
-        }
         Type *t = checked ? param->type : operand_type_by_name(c, proc, param->type_expr);
         if (!t) return false;
         *key += hash_add(0, (u64)t);

@@ -1164,6 +1164,12 @@ bool pattern_takes_operators(Checker *c, Ast_Proc *generic, Ast_Type *pattern);
 // check_operator_duplicates.
 bool generic_operands_alike(Checker *c, Ast_Proc *a, Ast_Proc *b, bool swapped);
 
+// A number for generic operator generic's operands, the same for two that
+// are alike (generic_operands_alike), swapped or not: the sum of a hash of
+// each one's written type, looking up no name. For checker.cpp's
+// operands_key.
+u64 generic_operands_key(Checker *c, Ast_Proc *generic);
+
 // Whether `operands`, checked as values, `count` of them in generic
 // operator generic's parameters' order, fit its parameters' patterns (spec
 // 7.13), asked quietly and making nothing, for check_expr.cpp's

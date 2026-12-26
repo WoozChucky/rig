@@ -14719,6 +14719,23 @@ TEST(instances_are_found_again_among_many) {
     arena_free(&a);
 }
 
+TEST(an_instance_made_while_making_another_is_found_again) {
+    // Making f's instance for G's value works out E, whose value makes
+    // another of f's: main's call finds that one, so its body's mistake is
+    // said once for each of the two.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a, "G :: #run f(cast(E) 9);\n"
+                               "E :: enum { A :: #run f(cast(E) 7); }\n"
+                               "f :: ($K: E) -> int { y: int = \"a\"; return 1; }\n"
+                               "main :: () { f(cast(E) 7); }\n"),
+              "2:1: 'E' is defined in terms of itself\n"
+              "3:32: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "    in 'f' with K = cast(E) 7, called at test.rig:2:23\n"
+              "3:32: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "    in 'f' with K = cast(E) 9, called at test.rig:1:11\n");
+    arena_free(&a);
+}
+
 TEST(instances_are_one_per_set_of_types) {
     // Each set of types a call infers makes one instance, which every call
     // with that set shares: int and s64 are two types, float and float32
@@ -20444,6 +20461,8 @@ TEST(operators_declared_twice_among_many) {
     // is when a global's value uses the operator before the signatures are
     // checked, when an operand's type may be told by its name alone, or not:
     // a view, an array, or an instance, whose types are compared then too.
+    // Generic ones are compared as written, any '$' skipped, one in a string
+    // or a comment too.
     Arena a = arena_make();
     for (s64 early = 0; early < 2; early++) {
         Array<u8> text = {};
@@ -20471,6 +20490,11 @@ TEST(operators_declared_twice_among_many) {
                             "operator + :: (a: S3) -> int { return 14; }\n"                                   // 97
                             "operator + :: (a: [2]S1, b: Nope) -> int { return 15; }\n"                       // 98
                             "operator + :: (a: Box($V), b: S2) -> int { return 16; }\n"                       // 99
+                            "Named :: struct (T: Type, S: string) { v: T; }\n"                                // 100
+                            "operator + :: (a: Named($T, \"$Named\"), b: S1) -> int { return 17; }\n"         // 101
+                            "operator + :: (a: Named($T, \"Named\"), b: S1) -> int { return 18; }\n"          // 102
+                            "operator + :: (a: [2 /* $( */]Box($T), b: S1) -> int { return 19; }\n"           // 103
+                            "operator + :: (a: [2 /* ( */]Box($T), b: S1) -> int { return 20; }\n"            // 104
                             "main :: () { }\n"));
         array_add(&text, (u8)0);
         String expected = string_printf(
@@ -20484,7 +20508,9 @@ TEST(operators_declared_twice_among_many) {
                 "96:1: 'operator+(S3, S3)' is already declared at test.rig:9:1\n"
                 "97:1: operator + takes 2 parameters, its operands, not 1\n"
                 "98:29: unknown type 'Nope'\n"
-                "99:1: 'operator+(Box($V), S2)' is already declared at test.rig:92:1\n",
+                "99:1: 'operator+(Box($V), S2)' is already declared at test.rig:92:1\n"
+                "102:1: 'operator+(Named($T, \"Named\"), S1)' is already declared at test.rig:101:1\n"
+                "104:1: 'operator+([2 /* ( */]Box($T), S1)' is already declared at test.rig:103:1\n",
             early ? "1:6: a global's value must be known while compiling, for now\n" : "");
         CHECK_STR(check_with_preload(&a, (const char *)text.data), string_cstr(&a, expected));
         array_free(&text);

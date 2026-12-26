@@ -294,8 +294,9 @@ static Ast_Param *argument_parameter(Checker *c, Name_Place place) {
     return generic->params[place.argument];
 }
 
-// What at_declared_type needs: the checker, to know an instance's struct,
-// and the parameters declared so far, which it adds to.
+// What at_declared_type needs: the checker, to know an instance's struct
+// (null: none is looked up, generic_parameters), and the parameters declared
+// so far, which it adds to.
 struct Declared_Search {
     Checker *c;
     Array<Generic_Binding> *declared;
@@ -313,7 +314,7 @@ static bool at_declared_type(void *data, Ast *name, Name_Place place) {
     Declared_Search *search = (Declared_Search *)data;
     Ast_Type *written = (Ast_Type *)name;
     if (!written->declares) return true;
-    Ast_Param *param = argument_parameter(search->c, place);
+    Ast_Param *param = search->c ? argument_parameter(search->c, place) : nullptr;
     bool is_type = !param || struct_takes_a_type(param);
     add_generic_parameter(search->declared, written->name, written->pos, is_type, param);
     return true;
@@ -335,8 +336,9 @@ bool takes_a_type(Ast_Param *param) {
 // declares them: each parameter's own, when it's baked ($T: Type, a type
 // one; $N: int, a constant one of the type its signature's check gave it,
 // null before), then those its type declares ($T, and $N in Ring($T, $N),
-// a constant one of the type Ring's N has). Each name once. The caller
-// frees the Array.
+// a constant one of the type Ring's N has). Each name once. With `c` null no
+// struct is looked up, and only the names tell anything: $N in Ring($T, $N)
+// is a type one then. The caller frees the Array.
 static Array<Generic_Binding> generic_parameters(Checker *c, Ast_Proc *generic) {
     Array<Generic_Binding> declared = {};
     for (s64 i = 0; i < generic->params.count; i++) {
@@ -1070,6 +1072,31 @@ bool generic_operands_alike(Checker *c, Ast_Proc *a, Ast_Proc *b, bool swapped) 
     array_free(&a_declared);
     array_free(&b_declared);
     return alike;
+}
+
+// Each text is read as written_alike reads it, a '$' anywhere skipped, and
+// every declared parameter's name hashed as the same one: two alike differ
+// in nothing else.
+u64 generic_operands_key(Checker *c, Ast_Proc *generic) {
+    Array<Generic_Binding> declared = generic_parameters(nullptr, generic);
+    u64 key = 0;
+    for (s64 i = 0; i < generic->params.count; i++) {
+        String text = written_type_text(c, generic->params[i]->type_expr);
+        u64 hash = 0;
+        for (s64 at = 0; at < text.count;) {
+            s64 start = at;
+            while (at < text.count && is_name_byte(text.data[at])) at++;
+            String name = string_slice(text, start, at - start);
+            if (name.count) {
+                hash = hash_add(hash, is_declared_parameter(declared, name) ? 0 : hash_string(name));
+            } else if (text.data[at++] != '$') {
+                hash = hash_add(hash, text.data[at - 1]);
+            }
+        }
+        key += hash;
+    }
+    array_free(&declared);
+    return key;
 }
 
 // Inference (spec 7.11): each type parameter is bound from the arguments
