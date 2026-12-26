@@ -45,12 +45,12 @@
    - `rig lsp` killed, terminated or interrupted while a check loops, and an edit that cancels the check: no process is left.
 5. **A signal the run's C blocks stays blocked on main,** for later `#run`s and in the program `rig test` starts (its mask was `fffffffe7ffbfeff`, all blocked). Ctrl+C still works there only because the main thread takes it. With the waiting thread's signals blocked, Ctrl+C would do nothing for the rest of the build.
 6. **`rig lsp-check` is told of its server's end by SIGTERM.** With only the waiting thread changed, a check whose `#run` blocks SIGTERM and loops ran on after its server was killed.
-7. **A handler now interrupts rig's own system calls.** With an alarm every 0.2 ms left behind by a `#run`, 8 of 8 optimised builds and 8 of 8 `rig test`s were right: the blocking calls in `os_linux.cpp`, `lsp_os_linux.cpp` and `net_linux.cpp` try again after EINTR.
+7. **A handler now interrupts rig's own system calls.** With an alarm every 0.2 ms left behind by a `#run`, 8 of 8 optimised builds and 8 of 8 `rig test`s were right: the blocking calls in `os_linux.cpp`, `lsp_os_linux.cpp` and `net_linux.cpp` try again after EINTR. C's streams, which rig writes its diagnostics through, don't (Limits).
 
 ## Decisions
 
 - **Every signal, not a list.** `sigfillset` leaves out the two signals glibc keeps for itself, so `setuid` works. A default action ends every thread, whichever one takes the signal, so stopping rig needs nothing more.
-- **After a run, the signals blocked are the ones blocked before it** (`os_put_back_signals`, in `interp_run`), for Fact 5. The mask is noted already when a run starts, for `os_leave_c_call`. It also mends what `rig test`'s program inherits.
+- **After a run, the signals blocked are the ones blocked before it** (`os_put_back_signals`, in `interp_run`), for Fact 5. The mask is noted already when a run starts, for `os_leave_c_call`. One noted mask is enough, as no run starts inside another: the Compiler module's procedures only record a workspace, whose runs come after the build program's. It also mends what `rig test`'s program inherits.
 - **`rig lsp-check` has a thread that blocks everything but SIGTERM,** and takes it when the working thread doesn't (Fact 6). It waits in `pause`, and only `rig lsp-check` has it.
 - **While a `#run` blocks SIGINT and goes on, Ctrl+C waits,** as in the built program. SIGQUIT (Ctrl+\) or SIGKILL still end it, unless it blocks SIGQUIT too. See Settled, at the end.
 - **The interpreted half of `interrupted_read_test` changes.** It expected "the line" of spec 10.8, because the alarm came on the main thread. Now it comes in the program's `read`, and a handler that is a Rig procedure fails the run there. That would depend on the moment the alarm comes, so interpreted the handler is C's `abs`, and Basic must read again and give the whole output.
@@ -62,6 +62,7 @@
 - When C has threads of its own that don't block a signal, Linux may give it to one of them. A lone signal came to the program's thread every time; in bursts of 20,000 with 4 more threads, the others took 0 to 92% of them. Built, the main thread took all. On main, rig's waiting thread took all. POSIX allows any of them.
 - A signal still waiting, blocked, when a run ends is delivered then, and may end rig. The built program would have ended without it.
 - `os_end_with` blocks every signal while it writes its one line. If nobody reads a full stderr pipe, Ctrl+C no longer ends that write (from reading the code).
+- A `#run` that leaves a timer firing, whose handler `sigaction` installed without `SA_RESTART`, can cost rig output when the pipe that takes it is full: C's stream drops what a write cut short by the signal was given. With such a timer every 0.2 ms and a reader 0.7 s late, 64 KiB of 250,152 bytes of diagnostics came out; on main, where the timer interrupts the waiting thread, all of them. A built program's own `printf` loses output the same way, and `signal`'s handlers restart the write.
 - On macOS, `rig lsp-check`'s thread that waits for the server's end blocks nothing, so POSIX lets it take a `#run`'s signal. Not changed, as it can't be tried here.
 
 ## Review Focus
@@ -97,7 +98,7 @@
 - [ ] **Step 1: spec 10.8.** A paragraph **Signals** before **The C locale**: a signal sent to the process comes to the thread the interpreted code runs on; a blocked one waits, and Ctrl+C with it while a run that blocks `SIGINT` goes on; a signal blocked in a run is blocked until the run ends; a handler stays until the compiler ends. In the paragraph on a Rig procedure that C calls outside every call, the clause "or that the system gives another of the compiler's threads (as it gives an alarm, or a signal sent to the whole process)" goes.
 - [ ] **Step 2: both suites,** debug and release on Linux, debug on Windows: 0 failed. The prototype: 2,288 unit tests and 3,924 of run-tests on Linux in each build (6 skipped, raylib's and the network's); 2,303 and 3,953 on Windows.
 - [ ] **Step 3: mutations,** in a scratch copy: without `interp_run`'s call the mask's unit test fails; with only the crash signals blocked, 5 of the `signals` tests fail; without `rig lsp-check`'s thread `lsp_child_dies_with_the_server` fails.
-- [ ] **Step 4:** the Mac (below), then **commit.**
+- [ ] **Step 4: commit.** The Mac's script (below) is run before the merge, by the maintainer: no task waits for it.
 
 ## What a Mac must run before merging
 
