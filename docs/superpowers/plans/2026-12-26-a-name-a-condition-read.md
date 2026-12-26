@@ -24,14 +24,14 @@
 1. **The issue reproduces, and not only for types.** With a module's `LEVEL :: 2;` and `K :: LEVEL + 1; #if K == 3 { LEVEL :: 7; }`, `K` prints 3 and `LEVEL` 7. A later `#if`'s branch, another file's, and an `#if` of the second module's own do the same.
 2. **Why.** The conditions are worked out by a checker of its own (`check_decider_new`) that knows only what's outside every `#if`. The constants, layouts and enums it works out stay on the tree. `check()` then declares the names anew, with the branches', and doesn't redo what is worked out.
 3. **Every plain name goes through one function**, `check_top_level_name`: a type's, a constant's, a generic's, a default's, an enum's member's value, in a file of any scope. So one place sees every step of a chain, however long. `M.x` is looked up in M's own names only.
-4. **Only a name found among the imports' can change with no error.** Each other place is safe already:
+4. **Only a name found among the imports' can change with no error**, but for the last of the Limits. Each other place is safe already:
 
    | Where the condition found it | What a branch that has another gives on main |
    |---|---|
    | the file's scope, or its `#scope_file` names | `'X' is already declared at ...` |
    | Preload's, or a predeclared name | the same, or that it's predeclared |
    | `M.x` | a second `x` in M, or a second `M`: `already declared` |
-   | nowhere | `'X' is declared in a top-level #if, so it can't decide another top-level #if` |
+   | nowhere, but for a built-in type's name read as a value (Limits) | `'X' is declared in a top-level #if, so it can't decide another top-level #if` |
    | a plain import's names | **nothing** |
 
 5. **An operator can't change a condition.** One the program could declare for the operands is refused in a top-level condition already, and a built-in one can't be replaced (7.13). Five programs tried.
@@ -77,6 +77,7 @@
   - the branch declares the same meaning: `Byte :: Q.Byte;` with `Q` the same module, or a second module with the same alias. A constant's or type's equality would be a rule of its own, for a program that gains nothing by the line.
 - **Other mistakes wait.** Independent errors that `check()` would say show once this one is fixed (Decision 5).
 - **A program with a circle, or a condition's other error, may give this one beside it.** Both are true. So may a branch that imports a second module whose `Byte` has a syntax error: it's told both, as a use of `Byte` is on main.
+- **A built-in type's name read as a value may still change with no error**, as on main. A constant may be called `u8`, and an expression's `u8` is then the constant, and the built-in type when there's none: with `K :: u8 == s64;` and `#if !K { u8 :: 1; s64 :: 1; }`, or a branch's `#import` of a module with the two, `K` is false and the same expression elsewhere true. A written type, `x: u8` or `size_of(u8)`, is always the built-in one. A rule for it would be for a program nobody writes: a constant with a built-in type's name, declared only in a branch, and a condition that compares that type as a value.
 
 ## Review Focus
 
