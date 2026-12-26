@@ -10,7 +10,7 @@
 
 **Spec:** `docs/rig-spec.md` 2.13, 2.14, 4.9.
 
-**Prototype:** the whole change, tests and spec included, was built against main at f891481f and gave the results below. It isn't in the repository. The code here is the prototype's, copied.
+**Prototype:** the whole change, tests and spec included, was built against main at f891481f and gave the results below. It isn't in the repository. The code here is the prototype's, copied. Built again on main at 7b81b018 (#443), it gives the results of the steps below, the Windows debug counts of Task 2 included.
 
 ## Global Constraints
 
@@ -27,7 +27,7 @@
 2. **Why.** `check_top_level_name` looks in the imports of a scope only if the scope was there when the decider was made. For a file a branch loads into an older scope, it looks in the imports the scope had then.
 3. **Two questions, kept apart.** Whether a name may decide a condition hangs on where it's *declared*: outside every `#if`, in a file read outside every `#if`. Whether the condition's file sees it hangs on the *`#import`s*. The files outside every `#if` are all read before the first condition is decided, so a module imported both outside and in a branch is one of them, whichever `#import` is first in the file. The spec says "a file that **only** a taken branch loads"; the code compares the file's number with `Ast_File.base_files`, and the decider's tables hold no other file's names. Both orders build on main when the condition is in the main file, and with the prototype when it's in the branch's module.
 4. **An `#import` in a branch shows a condition nothing, on main.** With `config` read through another module, `#if true { #import "config"; } #if DEBUG { }` is `unknown identifier 'DEBUG'`. The unit test `if_condition_name_of_a_module_read_before_the_branches` holds it. The spec doesn't say it.
-5. **A module's own names, when only a branch reads it, can't decide its `#if`s.** `LEVEL :: 2; #if LEVEL > 1 { }` there is `'LEVEL' is imported by an #import in a top-level #if, ...`. The spec says the same: "declared [...] in a file that only a taken branch loads and that has been read by then, reached from another top-level condition". Main and the spec agree, so nothing changes here. It's the question at the end.
+5. **A module's own names, when only a branch reads it, can't decide its `#if`s.** `LEVEL :: 2; #if LEVEL > 1 { }` there is `'LEVEL' is imported by an #import in a top-level #if, ...`. The spec says the same: "declared [...] in a file that only a taken branch loads and that has been read by then, reached from another top-level condition". Main and the spec agree, so nothing changes here (Settled, at the end).
 6. **17,000 random programs, 0 wrong.** Each has 2 to 5 modules and up to 3 files of the program's, read outside every `#if`, in branches or both; plain, named and file-only imports; `#scope_module` and `#scope_file` names; constants, types, structs, enums, generic structs and chains of them; conditions in every file, nested ones too. A model of 2.13, 2.14 and 4.9 written apart from the checker gives each program's answer: accepted, or each error's file, line, kind and name. It was run with main's rule and with the new one, and each compiler gave its own model's answer in all.
 
    | Main | Prototype | Programs |
@@ -73,7 +73,7 @@
 - **A module's own constants still can't decide its `#if`s when only a branch reads it** (fact 5), nor can a name for an import's, `D :: DEBUG;`.
 - **Two messages are less good than today's**, each what main says when the same module is imported outside every `#if`:
   - `#if C.GIVEN`, where one of `config`'s own `#if`s declares `GIVEN`, is `'GIVEN' isn't one of config's public names`. It was `'C' is imported by an #import in a top-level #if, ...`.
-  - `#if N { }` and then `#if true { N :: true; }`, where `config` has `N :: 3;`, is two errors, `must be a bool, not 'int'` and `'N' is imported by an #import in a top-level #if, ...`. It was the second alone. Two such errors are among the limits of #441's plan.
+  - `#if N { }` and then `#if true { N :: true; }`, where `config` has `N :: 3;`, is two errors, `must be a bool, not 'int'` and `'N' is imported by an #import in a top-level #if, ...`. It was `'N' is declared in a top-level #if, ...` alone. Two such errors are among the limits of #441's plan.
 - **A name that a later branch hides may be told by its `#import` or `#load`**, where main says `is declared in a top-level #if`: it's said at the end now, when the branch is known. 4.9 has both.
 
 ## Review Focus
@@ -81,7 +81,7 @@
 1. **`joined_scopes` and `joined_files` hold every scope and file read so far** when `name_since_the_base` looks in them, a tree no loader made included (its one scope, the program's). `index_branches` makes them, and is called first. An early prototype missed that tree, and the unit tests stopped at an assertion.
 2. **A null from `name_since_the_base` for a name that joined must have an error.** `check_in_a_branch` finds it in the same index, and sees at least what the new lists see (`seen_from` counts the `#import`s in branches too).
 3. **A named import whose module isn't there** (`imports` is -1) is returned, so nothing more than `there's no module 'x'` is said. Main says two.
-4. **Another change to `src/checker.cpp` may land first** (#440). Apply the edits by the text around them, not by line.
+4. **Another change to `src/checker.cpp` may land first** (#438's, PR #448; #440's is in, as #443). Apply the edits by the text around them, not by line.
 
 ---
 
@@ -337,7 +337,7 @@ static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet
 }
 ```
 
-  In `src/checker.h`, among the decider's rules, after "(unless a load or a condition has failed, or a block comment is never closed).":
+  In `src/checker.h`, among the decider's rules, after "(unless a load or a condition has failed, or a block comment is never closed).", the paragraph going on after it on the same line, wrapped again, with "A #run reached from a condition, ...":
 
 ```cpp
 //   closed). A condition in a file a branch read uses the base's names too,
@@ -447,4 +447,4 @@ Label: `bug`.
 
 - **A module that only a branch imports still can't use its own constants in its `#if`s.** Main and spec 4.9 agree on it (fact 5). Allowing it changes a rule of the spec, and the decider would have to declare those files whole, so it's left for an issue of its own, if it's wanted.
 - **A named import's name may be used (decision 4).** By the letter of 4.9 it was refused, so this changes the spec, and accepts programs that it refused. The maintainer decides it on the pull request. Without it, `name_since_the_base` returns null for every name of the scope's own, and the spec's exception goes.
-- `main` moved to 7b81b018 (#443) after the prototype was made. It applies there unchanged.
+- `main` moved to 7b81b018 (#443) after the prototype was made. It applies there unchanged, and #443 added no test, so Task 2's counts hold: without this change they are 3 and 6 fewer.
