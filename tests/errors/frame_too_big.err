@@ -20,4 +20,15 @@ tests/errors/frame_too_big.rig:31:29: error: 'inner' needs more than 2147483520 
     inner :: ($N: int, v: $T) { x: [N]T = ---; x[0] = v; }
                                 ^
     in 'inner' with N = 3000000000, T = u8, called at tests/errors/frame_too_big.rig:32:20
-    in 'outer' with T = u8, called at tests/errors/frame_too_big.rig:40:5
+    in 'outer' with T = u8, called at tests/errors/frame_too_big.rig:49:5
+tests/errors/frame_too_big.rig:36:35: error: 'operator+(V, V)' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+    operator + :: (a: V, b: V) -> V { x: [3000000000]u8 = ---; x[0] = 1; return a; }
+                                      ^
+tests/errors/frame_too_big.rig:37:36: error: 'operator+(V, int)' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+    operator + :: (a: V, b: $T) -> V { x: [3000000000]u8 = ---; x[0] = 1; return a; }
+                                       ^
+    in 'operator+(V, $T)' with T = int, called at tests/errors/frame_too_big.rig:38:39
+tests/errors/frame_too_big.rig:41:27: error: 'operator_sum' needs more than 2147483520 bytes of stack for its variables, the most a procedure can have
+    operator_sum :: (v: $T) { x: [3000000000]T = ---; x[0] = v; }
+                              ^
+    in 'operator_sum' with T = u8, called at tests/errors/frame_too_big.rig:51:5

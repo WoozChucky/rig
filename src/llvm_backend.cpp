@@ -2750,11 +2750,7 @@ static u64 locals_size(Ir_Proc *p, Position *at) {
 static void say_frame_too_big(Emission *e, Ir_Proc *p, String function) {
     Position at = {};
     if (p && locals_size(p, &at) < FRAME_MAX_SIZE / 2) at = p->pos;  // most of it is inlined procedures'
-    // An instance's types, big(T = u8), are left to its chain.
-    String name = p && p->source_name.count ? p->source_name : function;
-    for (s64 i = 0; i < name.count; i++) {
-        if (name.data[i] == '(') name.count = i;
-    }
+    String name = p && p->message_name.count ? p->message_name : function;
     *e->error = string_printf(e->b->arena,
                               "'" STR_FMT "' needs more than %lld bytes of stack for its variables, the most a "
                               "procedure can have",
