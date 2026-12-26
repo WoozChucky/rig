@@ -28,13 +28,20 @@ TEST(arena_allocations_do_not_overlap) {
 }
 
 TEST(arena_takes_requests_bigger_than_a_block) {
+    // From the heap, or, of 1 MiB or more, in the system's own pages.
     Arena a = arena_make(1024);
-    u8 *big = (u8 *)arena_alloc(&a, 10000);
-    big[0] = 1;
-    big[9999] = 2;
-    CHECK_EQ(big[5000], 0);
-    u8 *after = (u8 *)arena_alloc(&a, 16);
-    CHECK(after + 16 <= big || after >= big + 10000);
+    const s64 sizes[] = {10000, 3000000, 10000, 3000000};
+    for (int round = 0; round < 2; round++) {
+        for (s64 size : sizes) {
+            u8 *big = (u8 *)arena_alloc(&a, (u64)size, 4096);
+            CHECK_EQ((u64)(uintptr_t)big % 4096, 0);
+            CHECK(big[0] == 0 && big[size / 2] == 0 && big[size - 1] == 0);
+            memset(big, 0xFF, (size_t)size);
+            u8 *after = (u8 *)arena_alloc(&a, 16);
+            CHECK(after + 16 <= big || after >= big + size);
+        }
+        arena_reset(&a);
+    }
     arena_free(&a);
 }
 

@@ -53,7 +53,7 @@
 **Compile-time code**
 
 13. A `#run`'s local past the interpreter's 8 MB is `#run failed: runtime error: stack overflow`, at once, whatever its size. That needs no change.
-14. **A `#run`'s global takes the machine's memory**, as the arena zeroes it with `memset`. One of 3e9 bytes takes 1.5 s and 2.9 GB, one of 1e10 4.8 s and 9.8 GB. One of 1e11 took 46 s and 100 GB on Windows. With `calloc` instead they take 0.00 s and 13 MB, the pages the run uses.
+14. **A `#run`'s global takes the machine's memory**, as the arena zeroes it with `memset`. One of 3e9 bytes takes 1.5 s and 2.9 GB, one of 1e10 4.8 s and 9.8 GB. One of 1e11 took 46 s and 100 GB on Windows. With `calloc` instead they take 0.00 s and 13 MB on Linux, the pages the run uses. On Windows `calloc` changes nothing, as the one rig has there is that of LLVM's libraries (rpmalloc), which writes every byte: with `VirtualAlloc` a global of 3e9 bytes takes 16 MB.
 
 **The prototype**
 
@@ -103,6 +103,7 @@
 ## Limits
 
 - **Two kinds of program that run today are refused.** On Linux with an unlimited stack: one with a frame of 2 GiB or more that only uses constant indices or pointers, and one with a frame in the last 128 bytes below that. LLVM gives no way to tell the first from those it compiles wrong.
+- On Windows, a program with 4 GiB or more of zeroed variables it never uses may start today, as its size in the file wraps to a small one, and crash only where it uses one. It is refused.
 - A procedure that is never called is refused too, when it isn't removed by `--optimize`: LLVM makes its code all the same.
 - On Linux, constants or initialised data just under 2 GiB (less than the code's own size) may still be past reach. The linker then says so and it's this error, but for C's call table (Fact 7), whose distance it doesn't check.
 - In an optimised program a frame's error may be at a variable the optimiser removed: LLVM says the frame's size, not what is left in it. For the program's own size only the globals LLVM still has count, and are where the error may be.
@@ -119,7 +120,7 @@
 2. **The procedure is found by the name LLVM gave it** (Fact 19). The optimiser replaces a function whose argument it drops, and LLVM renames one called `memset`. A function the optimiser makes under a name of its own is no procedure's: the error is then said with that name and no place, and the build still fails.
 3. **`data_size` leaves zeroed variables out, but on Windows.** Look for a variable that is zeroed and yet written to the file, or the reverse.
 4. **`Diagnostics.context`** is set for one error and emptied after it.
-5. **`big_alloc` alone uses `calloc`.** An arena's small blocks are still zeroed by `arena_alloc`, as a reset leaves them dirty.
+5. **Only an arena's requests of 1 MiB or more are in pages of the system's** (`os_zeroed_pages`), zero already. Its other blocks are still zeroed by `arena_alloc`, as a reset leaves them dirty. (Task 3's `big_alloc` was replaced by it.)
 
 ---
 

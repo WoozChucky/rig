@@ -6,6 +6,8 @@
 
 #include "base.h"
 
+#include "os.h"  // os_zeroed_pages, os_free_pages
+
 // ---------------------------------------------------------------------------
 // Heap
 
@@ -47,30 +49,14 @@ static u8 *fit_in_block(Arena_Block *b, u64 size, u64 align) {
     return (u8 *)start;
 }
 
-static Arena_Block *new_block(u64 size) {
-    Arena_Block *b = (Arena_Block *)heap_realloc(nullptr, sizeof(Arena_Block) + size);
-    b->next = nullptr;
-    b->size = size;
-    b->used = 0;
-    return b;
-}
-
-// A request too big for a block (arena_alloc), of `needed` bytes with its
-// padding: it gets a block of its own, on a separate chain, so the current
-// block's free space is still there for the next small request. calloc
-// zeroes it, not a memset: it gives a large block in the system's own
-// pages, zero already, which take no memory until they're touched, so a
-// #run's variable of gigabytes takes only what the run uses of it.
-static void *big_alloc(Arena *a, u64 size, u64 align, u64 needed) {
-    Arena_Block *b = (Arena_Block *)calloc(1, (size_t)(sizeof(Arena_Block) + needed));
+// A block for `size` bytes, on the heap or, with `pages`, from
+// os_zeroed_pages: zero already, and taking no memory where nothing touches it.
+static Arena_Block *new_block(u64 size, bool pages) {
+    u64 total = sizeof(Arena_Block) + size;
+    Arena_Block *b = (Arena_Block *)(pages ? os_zeroed_pages(total) : heap_realloc(nullptr, total));
     if (!b) out_of_memory();
-    b->size = needed;
-    b->next = a->big;
-    a->big = b;
-    u8 *p = fit_in_block(b, size, align);
-    RIG_ASSERT(p != nullptr);
-    b->used = (u64)(p + size - block_data(b));
-    return p;
+    *b = {nullptr, size, 0, pages};
+    return b;
 }
 
 void *arena_alloc(Arena *a, u64 size, u64 align) {
@@ -82,27 +68,36 @@ void *arena_alloc(Arena *a, u64 size, u64 align) {
     // align - 1 bytes of padding come before them.
     u64 needed = size + align - 1;
 
-    if (needed > block_size) return big_alloc(a, size, align, needed);
-
-    Arena_Block *b = a->current;
-    if (!b || !fit_in_block(b, size, align)) {
-        if (b && b->next) {
-            // The current block is full, and arena_reset left the next one
-            // empty. Every block holds block_size bytes, so it fits.
-            b = b->next;
-        } else {
-            // No block left: make one, after the current one (or as the
-            // first). Its leftover space is lost only now, when a request
-            // doesn't fit, and it's less than one request.
-            Arena_Block *fresh = new_block(block_size);
-            if (b) {
-                b->next = fresh;
+    Arena_Block *b;
+    if (needed > block_size) {
+        // Too big for a block: it gets a block of its own, on a separate
+        // chain, so the current block's free space is still there for the
+        // next small request. One of 1 MiB or more is in pages, as a #run's
+        // global of gigabytes should take only the memory the run uses.
+        b = new_block(needed, needed >= 1024 * 1024);
+        b->next = a->big;
+        a->big = b;
+    } else {
+        b = a->current;
+        if (!b || !fit_in_block(b, size, align)) {
+            if (b && b->next) {
+                // The current block is full, and arena_reset left the next
+                // one empty. Every block holds block_size bytes, so it fits.
+                b = b->next;
             } else {
-                a->first = fresh;
+                // No block left: make one, after the current one (or as the
+                // first). Its leftover space is lost only now, when a request
+                // doesn't fit, and it's less than one request.
+                Arena_Block *fresh = new_block(block_size, false);
+                if (b) {
+                    b->next = fresh;
+                } else {
+                    a->first = fresh;
+                }
+                b = fresh;
             }
-            b = fresh;
+            a->current = b;
         }
-        a->current = b;
     }
 
     u8 *p = fit_in_block(b, size, align);
@@ -110,14 +105,15 @@ void *arena_alloc(Arena *a, u64 size, u64 align) {
     b->used = (u64)(p + size - block_data(b));
     // Zeroed every time, not when the block is made: after arena_reset the
     // memory holds whatever was there before.
-    memset(p, 0, (size_t)size);
+    if (!b->is_pages) memset(p, 0, (size_t)size);
     return p;
 }
 
 static void free_chain(Arena_Block *b) {
     while (b) {
         Arena_Block *next = b->next;
-        free(b);
+        if (b->is_pages) os_free_pages(b);
+        else free(b);
         b = next;
     }
 }
@@ -146,6 +142,7 @@ String arena_adopt(Arena *a, Array<u8> *bytes) {
     Arena_Block *b = (Arena_Block *)data;
     b->size = (u64)(bytes->count - ARENA_ADOPT_ROOM);
     b->used = b->size;
+    b->is_pages = false;
     b->next = a->big;
     a->big = b;
     *bytes = {};

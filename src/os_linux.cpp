@@ -302,6 +302,14 @@ static int open_to_read(Arena *a, String path, struct stat *st) {
     return fd;
 }
 
+void *os_zeroed_pages(u64 size) {
+    return calloc(1, (size_t)size);
+}
+
+void os_free_pages(void *pages) {
+    free(pages);
+}
+
 bool os_read_file(Arena *a, String path, String *out) {
     struct stat st;
     int fd = open_to_read(a, path, &st);
