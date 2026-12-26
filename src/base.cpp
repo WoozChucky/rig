@@ -55,6 +55,24 @@ static Arena_Block *new_block(u64 size) {
     return b;
 }
 
+// A request too big for a block (arena_alloc), of `needed` bytes with its
+// padding: it gets a block of its own, on a separate chain, so the current
+// block's free space is still there for the next small request. calloc
+// zeroes it, not a memset: it gives a large block in the system's own
+// pages, zero already, which take no memory until they're touched, so a
+// #run's variable of gigabytes takes only what the run uses of it.
+static void *big_alloc(Arena *a, u64 size, u64 align, u64 needed) {
+    Arena_Block *b = (Arena_Block *)calloc(1, (size_t)(sizeof(Arena_Block) + needed));
+    if (!b) out_of_memory();
+    b->size = needed;
+    b->next = a->big;
+    a->big = b;
+    u8 *p = fit_in_block(b, size, align);
+    RIG_ASSERT(p != nullptr);
+    b->used = (u64)(p + size - block_data(b));
+    return p;
+}
+
 void *arena_alloc(Arena *a, u64 size, u64 align) {
     RIG_ASSERT(align != 0 && (align & (align - 1)) == 0);  // a power of two
     // No machine has this much memory, and the sums below would wrap.
@@ -64,35 +82,27 @@ void *arena_alloc(Arena *a, u64 size, u64 align) {
     // align - 1 bytes of padding come before them.
     u64 needed = size + align - 1;
 
-    Arena_Block *b;
-    if (needed > block_size) {
-        // Too big for a block: it gets a block of its own, on a separate
-        // chain, so the current block's free space is still there for the
-        // next small request.
-        b = new_block(needed);
-        b->next = a->big;
-        a->big = b;
-    } else {
-        b = a->current;
-        if (!b || !fit_in_block(b, size, align)) {
-            if (b && b->next) {
-                // The current block is full, and arena_reset left the next
-                // one empty. Every block holds block_size bytes, so it fits.
-                b = b->next;
+    if (needed > block_size) return big_alloc(a, size, align, needed);
+
+    Arena_Block *b = a->current;
+    if (!b || !fit_in_block(b, size, align)) {
+        if (b && b->next) {
+            // The current block is full, and arena_reset left the next one
+            // empty. Every block holds block_size bytes, so it fits.
+            b = b->next;
+        } else {
+            // No block left: make one, after the current one (or as the
+            // first). Its leftover space is lost only now, when a request
+            // doesn't fit, and it's less than one request.
+            Arena_Block *fresh = new_block(block_size);
+            if (b) {
+                b->next = fresh;
             } else {
-                // No block left: make one, after the current one (or as the
-                // first). Its leftover space is lost only now, when a request
-                // doesn't fit, and it's less than one request.
-                Arena_Block *fresh = new_block(block_size);
-                if (b) {
-                    b->next = fresh;
-                } else {
-                    a->first = fresh;
-                }
-                b = fresh;
+                a->first = fresh;
             }
-            a->current = b;
+            b = fresh;
         }
+        a->current = b;
     }
 
     u8 *p = fit_in_block(b, size, align);
