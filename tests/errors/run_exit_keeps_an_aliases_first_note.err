@@ -1,0 +1,6 @@
+tests/errors/run_exit_keeps_an_aliases_first_note.rig:7:10: error: 'Y' is not a type
+    f :: (x: Y) { }
+             ^
+tests/errors/run_exit_keeps_an_aliases_first_note.rig:10:7: error: 300 doesn't fit in 'u8'
+    X :: (300 + cast(u8) 0) + #run stop();
+          ^

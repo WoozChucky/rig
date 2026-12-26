@@ -1,0 +1,12 @@
+// exit() in a #run ends the compiler there (spec 7.8), inside X's value,
+// with Y, an alias of X, still under way. The notes on f's and g's Y stay,
+// as X's would (run_exit_keeps_note_under_way), but they say one mistake
+// of Y's: only the first is printed, as at the end of a check that isn't
+// cut short (spec 3.22).
+exit :: (status: s32) #foreign libc;
+f :: (x: Y) { }
+g :: (x: Y) { }
+stop :: () -> u8 { exit(1); return 0; }
+X :: (300 + cast(u8) 0) + #run stop();
+Y :: X;
+main :: () { }
