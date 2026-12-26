@@ -1347,8 +1347,8 @@ void report_generic_struct(Checker *c, Ast_Struct *generic, Position at, String 
 
 // A generic's #modify block's own check (spec 7.12), once, as the
 // generic's own code, at the top level and with no chain, whether an
-// instance is ever asked for or not: its variables made, one per binding
-// in `declared`, in order, at what declares it, of type Type for a type
+// instance is ever asked for or not: its variables made, one per name in
+// `declared`, in order, at what declares it first, of type Type for a type
 // parameter and of the constant's type for a constant one (none when the
 // generic's own check refused it); its body checked (checker.cpp's
 // check_reached_body), the variables declared in its scope; then what it

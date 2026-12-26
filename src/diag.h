@@ -148,6 +148,10 @@ const Array<s64> *diag_line_starts(Diagnostics *d, s32 file);
 // thousands of errors don't each read the text from its start.
 s64 diag_file_line_start(Diagnostics *d, s32 file, s32 line);
 
+// Whether x comes before y: file by file in load order (Source_File.order),
+// then line and column.
+bool diag_comes_before(Diagnostics *d, Position x, Position y);
+
 // Sorts the errors by file, in load order (Source_File.order), then line,
 // then column, keeping the order of errors at the same place. Each stage
 // reports in its own order (the lexer the whole file before the parser

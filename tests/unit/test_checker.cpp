@@ -15794,6 +15794,8 @@ TEST(baked_parameter_mistakes) {
         {"typo :: ($int: Typ, $N: int, a: N, b: int(3)) { }",
          "10:11: 'int' is a built-in type\n10:16: unknown type 'Typ'\n10:33: 'N' is not a type\n"
          "10:39: 'int' isn't generic, so it takes no arguments\n"},
+        {"typo :: ($int: Type, $N: int, a: N) { }",
+         "10:11: 'int' is a built-in type\n10:34: 'N' is not a type\n"},
         // A call checked before the signature takes no parameter for one.
         {"main :: () { }\nx := typo(int);\ntypo :: ($N: int) -> int { return N; }",
          "11:11: 'int' is a type, not a value\n"},
@@ -16136,6 +16138,62 @@ TEST(alias_mistakes) {
     CHECK_STR(check_source(&a, joined(&a, "main :: () { x: A0; }\n", chain_of(&a, "A%lld :: A%lld;\n", 0, 1000, 1),
                                       "A1001 :: int;\n")),
               needed_too_deeply(&a, 1003, "A1001"));
+    arena_free(&a);
+}
+
+TEST(an_alias_of_no_type_is_one_mistake) {
+    // An alias of what is no type is wrong once, at its declaration, which
+    // may be meant as a constant: "'T' is not a type" is said at its first
+    // use as a type in the program's order, whatever order the checker
+    // meets the uses in, and its other uses say nothing.
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *message;
+    };
+    const Case cases[] = {
+        {"NT :: 5;\nT :: NT;\nf :: (a: T) -> T { b: T; return b; }\nmain :: () { }\n", "3:10: 'T' is not a type\n"},
+        // The checker meets g's before main's, and f's body last.
+        {"main :: () { x: T; }\ng: T;\nT :: NT;\nNT :: 5;\n", "1:17: 'T' is not a type\n"},
+        {"f :: () { a: T; }\nS :: struct { b: *T; }\ng: [2]T;\nT :: NT;\nNT :: 5;\nmain :: () { }\n",
+         "1:14: 'T' is not a type\n"},
+        // A chain fails by its last alias, whichever of its names a use has.
+        {"NT :: 5;\nT :: NT;\nU :: T;\ng: U;\nh: T;\nmain :: () { }\n", "4:4: 'U' is not a type\n"},
+        // A procedure, an enum's member.
+        {"T :: f;\nf :: () { a: T; b: T; }\nmain :: () { }\n", "2:14: 'T' is not a type\n"},
+        {"T :: E.A;\nE :: enum { A; }\ng: T;\nh: T;\nmain :: () { }\n", "3:4: 'T' is not a type\n"},
+        // A local one, once for each instance of a generic's body, as any
+        // mistake of the body's; a top-level one's uses there, once.
+        {"NT :: 5;\nmain :: () { T :: NT; x: T; y: T; }\n", "2:26: 'T' is not a type\n"},
+        {"f :: (a: $X) { T :: 5; U :: T; x: U; y: U; }\nmain :: () { f(1); f(true); }\n",
+         "1:35: 'U' is not a type\n    in 'f' with X = int, called at test.rig:2:14\n"
+         "1:35: 'U' is not a type\n    in 'f' with X = bool, called at test.rig:2:20\n"},
+        {"NT :: 5;\nT :: NT;\nf :: (a: $X) { x: T; y: T; }\nmain :: () { f(1); f(true); }\n",
+         "3:19: 'T' is not a type\n    in 'f' with X = int, called at test.rig:4:14\n"},
+        // A use in a constant's value is that constant's own mistake, said
+        // there or not.
+        {"NT :: 5;\nT :: NT;\ng: T;\nX :: cast(T) 1;\nh: X;\nmain :: () { }\n", "3:4: 'T' is not a type\n"},
+        // A decider met S's use first, before f's.
+        {"T :: NT;\nf :: (a: T) { }\n#if size_of(S) > 4 { }\nS :: struct { a: T; }\nNT :: 5;\nmain :: () { }\n",
+         "2:10: 'T' is not a type\n"},
+        // An alias of a constant whose own mistake was said repeats it, used
+        // before it's worked out or after.
+        {"g: U;\nU :: T;\nT :: v;\nv := 5;\nmain :: () { x: U; }\n",
+         "3:6: the value of constant 'T' isn't known while compiling\n"},
+        {"g: Y;\nY :: X;\nX :: 1 + \"a\";\nmain :: () { }\n", "3:8: '+' needs numbers, not 'string'\n"},
+        // Or it's the alias's own, a circle through a value.
+        {"g: T;\nT :: NT;\nNT :: T == 5;\nmain :: () { }\n", "2:1: 'T' is defined in terms of itself\n"},
+        // Two aliases are two mistakes, and so are two uses of a constant
+        // that is no alias.
+        {"NT :: 5;\nT :: NT;\nU :: NT;\ng: U;\nh: T;\ni: U;\nmain :: () { }\n",
+         "4:4: 'U' is not a type\n5:4: 'T' is not a type\n"},
+        {"NT :: 5;\nT :: NT;\ng: NT;\nh: T;\ni: NT;\nj: T;\nmain :: () { }\n",
+         "3:4: 'NT' is not a type\n4:4: 'T' is not a type\n5:4: 'NT' is not a type\n"},
+        // Another mistake beside a use that says nothing is still said.
+        {"NT :: 5;\nT :: NT;\ng: T;\nh: T = 1 + \"a\";\nmain :: () { }\n",
+         "3:4: 'T' is not a type\n4:10: '+' needs numbers, not 'string'\n"},
+    };
+    for (const Case &k : cases) CHECK_STR(check_source(&a, k.text), k.message);
     arena_free(&a);
 }
 
@@ -16776,6 +16834,17 @@ TEST(generic_struct_declaration_mistakes) {
     const Case cases[] = {
         {"S :: struct (T: Type, T: Type) { }\n", "x: S(int, int); y: S(u8, u8);",
          "1:23: 'T' is already declared at test.rig:1:14\n"},
+        // Once with a #modify block too, which declares one variable of the
+        // name, however many parameters have it.
+        {"S :: struct (T: int, T: int) #modify { return true; } { }\n", "x: S(1, 2); y: S(3, 4);",
+         "1:22: 'T' is already declared at test.rig:1:14\n"},
+        {"S :: struct (T: Type, T: int, T: Type) #modify { return T == int; } { a: T; }\n",
+         "x: S(int, 1, int); y: S(u8, 1, u8);",
+         "1:23: 'T' is already declared at test.rig:1:14\n1:31: 'T' is already declared at test.rig:1:14\n"},
+        {"S :: struct (int: Type, int: Type) #modify { return true; } { }\n", "x: S(u8, u8); y: S(u16, u16);",
+         "1:14: 'int' is a built-in type\n1:25: 'int' is already declared at test.rig:1:14\n"},
+        {"S :: struct (T: Type) #modify { return true; } { T: int; }\n", "x: S(int); y: S(u8);",
+         "1:50: 'T' is already declared at test.rig:1:14\n"},
         {"S :: struct (int: Type) { }\n", "x: S(u8); y: S(u16);", "1:14: 'int' is a built-in type\n"},
         {"S :: struct (T: Type) { T: int; }\n", "x: S(int); y: S(u8);",
          "1:25: 'T' is already declared at test.rig:1:14\n"},
@@ -21769,6 +21838,22 @@ TEST(named_import_modify_refusal_names_it_as_written) {
               "main.rig:2:19: 'J.Box' refused T = string: Box takes no strings\n");
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nmain :: () { sum(\"a\"); }\n"),
               "main.rig:2:14: 'sum' refused T = string: sum needs ints\n");
+    arena_free(&a);
+}
+
+TEST(a_modules_alias_of_no_type_is_one_mistake) {
+    // An alias of what is no type is one mistake (an_alias_of_no_type_is_one_mistake)
+    // however its uses name it, a module's as J.T, plainly or by another
+    // alias, and in whichever file: a loaded file comes after the file that
+    // loads it.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_modules_alias_of_no_type_is_one_mistake");
+    write_scope_module(&a, dir, "m", "module.rig", "COUNT :: 5;\nT :: COUNT;\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/part.rig", STR_ARG(dir)), str("g: U;\nh: J.T;\ni: T;\n")));
+    CHECK_STR(check_scoped(&a, dir,
+                           "#load \"part.rig\";\nJ :: #import \"m\";\n#import \"m\";\nU :: J.T;\n"
+                           "main :: () { x: J.T; y: U; }\n"),
+              "main.rig:5:19: 'J.T' is not a type\n");
     arena_free(&a);
 }
 

@@ -1331,8 +1331,8 @@ struct Ast_Scope {
 
 // A "'X' is not a type" said of constant X where a type is written: X, and
 // the message's index in the Diagnostics, so check() can withdraw it once X
-// turns out to have failed by a mistake of its own (checker.cpp's
-// withdraw_repeated_not_a_type).
+// turns out to have failed by a mistake of its own, or to be an alias whose
+// mistake an earlier use says (checker.cpp's withdraw_repeated_not_a_type).
 struct Constant_Not_A_Type {
     Ast_Const *constant;
     s64 message;
