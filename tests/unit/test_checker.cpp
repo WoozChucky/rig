@@ -21167,7 +21167,7 @@ TEST(a_condition_and_a_named_import) {
     String dir = checker_test_directory(&a, "a_condition_and_a_named_import");
     write_scope_module(&a, dir, "config", "module.rig",
                        "#if false { GIVEN :: true; Byte :: u8; Box :: struct (T: Type) { v: T; } J :: #import \"m\"; "
-                       "}\n#scope_module\n#if true { HID :: true; }\nOWN :: true;\n");
+                       "OWN :: 3; }\n#scope_module\n#if true { HID :: true; }\nOWN :: true;\n");
     write_scope_module(&a, dir, "sound", "module.rig", "C :: #import \"config\";\n");
     write_scope_module(&a, dir, "loud", "module.rig", "#if true { C :: #import \"config\"; }\n");
     write_scope_module(&a, dir, "taken", "module.rig", "#if true { #load \"part.rig\"; }\n");
@@ -21189,6 +21189,7 @@ TEST(a_condition_and_a_named_import) {
          "top-level #if\n"},
         {"C :: #import \"config\";\n#if C.HID { }", "main.rig:2:7: 'HID' isn't one of config's public names\n"},
         {"C :: #import \"config\";\n#if C.J { }", "main.rig:2:7: 'J' isn't one of config's public names\n"},
+        // Hidden outside every #if, whatever a branch not taken declares.
         {"C :: #import \"config\";\n#if C.OWN { }",
          "main.rig:2:7: 'OWN' isn't one of config's public names; it's #scope_module, at "
          "DIR/modules/config/module.rig:4:1\n"},

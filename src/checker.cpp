@@ -3301,7 +3301,7 @@ static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
     for (s64 m = failed->said; m < failed->said_end; m++) {
         Diagnostic *said = &c->diag->messages[m];
         Position at = said->pos, start = at, end = said->end.line ? said->end : at;
-        if (!said->end.line && same_position(at, condition->pos)) {
+        if (same_position(at, condition->pos)) {
             start = condition->start;
             end = condition->span_end;
         }

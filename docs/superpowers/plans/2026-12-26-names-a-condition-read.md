@@ -65,7 +65,7 @@
 
 ## Limits
 
-- **Programs that main accepts and this refuses** are those of fact 3, where the built-in type's name was read by a condition and a branch taken gives the file a constant, a procedure, a variable or a named import of it. Two kinds had one answer all the same: a condition that doesn't depend on it, `u8 == u8`, and a program that never uses the name again. 4.9 has the same limit for an import's name.
+- **Programs that main accepts and this refuses** are those of fact 3, where the built-in type's name was read by a condition and a branch taken gives the file a constant, a procedure, a variable, a library or a named import of it. Two kinds had one answer all the same: a condition that doesn't depend on it, `u8 == u8`, and a program that never uses the name again. 4.9 has the same limit for an import's name.
 - **One kind the spec allows in words today**, a file only a branch reads that sees `u8` through its own `#import`: refused too (the first point of Settled).
 - **An error at an operator further in** stays beside the name's: `mismatched types 'int' and 'bool' for '=='` of `OS == .LINUX && N == true`, `'!' needs a bool, not 'int'` of `OS == .LINUX && !N`.
 - **An error of a constant or an alias that has the name's value** stays too: `must be a bool, not 'int'` of `#if K { }` with `K :: N;`, `mismatched types` at the `==` of `K :: N == true;`, `'T' is not a type` of `size_of(T)` with `T :: N;`. Main says both errors for an import's name; for a built-in type's, `K :: u8 == 3;`, it says one, as #449 is new.
@@ -274,7 +274,7 @@ static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
     for (s64 m = failed->said; m < failed->said_end; m++) {
         Diagnostic *said = &c->diag->messages[m];
         Position at = said->pos, start = at, end = said->end.line ? said->end : at;
-        if (!said->end.line && same_position(at, condition->pos)) {
+        if (same_position(at, condition->pos)) {
             start = condition->start;
             end = condition->span_end;
         }
@@ -347,7 +347,7 @@ and in `withdraw_repeated_not_a_type`, before the loop over the notes:
 
 It needs neither of the others.
 
-- [ ] **Step 1: Write the test**, `a_condition_and_a_named_import`. Modules: `config` is `#if false { GIVEN :: true; Byte :: u8; Box :: struct (T: Type) { v: T; } J :: #import "m"; }`⏎`#scope_module`⏎`#if true { HID :: true; }`⏎`OWN :: true;`, `sound` is `C :: #import "config";`, `loud` is `#if true { C :: #import "config"; }`.
+- [ ] **Step 1: Write the test**, `a_condition_and_a_named_import`. Modules: `config` is `#if false { GIVEN :: true; Byte :: u8; Box :: struct (T: Type) { v: T; } J :: #import "m"; OWN :: 3; }`⏎`#scope_module`⏎`#if true { HID :: true; }`⏎`OWN :: true;`, `sound` is `C :: #import "config";`, `loud` is `#if true { C :: #import "config"; }`.
 
 | Program | Error |
 |---|---|
