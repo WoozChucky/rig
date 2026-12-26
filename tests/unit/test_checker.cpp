@@ -20450,9 +20450,9 @@ TEST(a_name_a_condition_read_keeps_its_meaning) {
 TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
     // The #if's branches were picked on m's Byte, so nothing found wrong in
     // the program they make is said, big's having no declaration among it,
-    // nor in what no branch touches, Y. Where the name changed only through
-    // a mistake said already, a syntax error or a name declared twice, that
-    // one is all that's said.
+    // nor in what no branch touches, Y and K, nor that X, which needs K, is
+    // no type. Where the name changed only through a mistake said already, a
+    // syntax error or a name declared twice, that one is all that's said.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "a_name_that_changed");
     write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\n");
@@ -20463,7 +20463,9 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
                            "#if size_of(S) == 1 { Byte :: u16; small :: () {} } else { big :: () {} }\n"
                            "T :: struct { b: Byte; }\n"
                            "Y : int = \"text\";\n"
-                           "main :: () { s: S; t: T; s.b = 300; s.b = t.b; big(); }\n"),
+                           "X :: K + 1;\n"
+                           "K :: 1 + \"a\";\n"
+                           "main :: () { s: S; t: T; s.b = 300; s.b = t.b; big(); x: X; }\n"),
               "main.rig:2:18: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { Byte :: 3 4; }\n"
