@@ -395,6 +395,10 @@ TEST(llvm_refuses_a_frame_too_big) {
         {"T :: struct { n: int; b: [5000000000]u8; } take :: (t: T) #foreign libc; p: *T;\n"
          "main :: () { take(p.*); }",
          false, "main", "2:14"},
+        // A parameter C passes by value has no position of its own.
+        {"T :: struct { n: int; b: [3000000000]u8; }\n"
+         "f :: (t: T) -> int #c_call { k: [10]u8; k[0] = 1; return t.n; } main :: () { }",
+         false, "f", "2:1"},
         {"main :: () { x: [3000000000]u8 = ---; x[0] = 1; }", true, nullptr, ""},
         {"take :: (p: *u8) #foreign libc; other :: () { x: [1100000000]u8 = ---; take(*x[0]); }\n"
          "main :: () { x: [1100000000]u8 = ---; take(*x[0]); other(); take(*x[0]); }",

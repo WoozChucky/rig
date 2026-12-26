@@ -2738,7 +2738,8 @@ struct Emission {
 };
 
 // The bytes p's own variables and temporaries take, and in *at the largest's
-// position: p's own when none has one. A scalar's few are left out.
+// position: p's own when it has none, as a parameter C passes by value. A
+// scalar's few are left out.
 static u64 locals_size(Ir_Proc *p, Position *at) {
     *at = p->pos;
     u64 largest = 0, total = 0;
@@ -2748,9 +2749,9 @@ static u64 locals_size(Ir_Proc *p, Position *at) {
             Ir_Instr *instr = &block->instrs[n];
             if (instr->op != IR_LOCAL || instr->type != IR_VOID) continue;
             total += instr->constant;
-            if (instr->constant <= largest || instr->pos.line == 0) continue;
+            if (instr->constant <= largest) continue;
             largest = instr->constant;
-            *at = instr->pos;
+            *at = instr->pos.line ? instr->pos : p->pos;
         }
     }
     return total;

@@ -51,7 +51,11 @@
 // copy in .build/libs/K), into OUTPUT, by default NAME.exe or NAME in the
 // current directory, NAME being FILE.rig's name (the main file's) without its
 // directory and .rig, and copies each dynamic library of the program's own next
-// to it (exit 0, or 1 when a copy fails).
+// to it (exit 0, or 1 when a copy fails). A procedure's frame or a program too
+// large for the system (spec 9.4) is an error found while the object is
+// written, or by the link, whose executable is then removed: printed as the
+// others are, but for a program its C makes too large, which has no place
+// (exit 1).
 //
 // The checker runs the program's expression #runs while it checks, where it
 // first needs their values (spec 7.8), in rig check too: what they print

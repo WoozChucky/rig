@@ -120,7 +120,9 @@
 // program whose #run calls a --link file's function, which the interpreter
 // can't find (link_not_at_compile_time_test); rig test of a program whose
 // test calls a --link file's function (link_for_rig_test_test); on
-// Windows, rig build of a program given C compiled hosted against the
+// Windows, rig build of a program given C whose variable is larger than
+// Windows runs, an error with no place (link_too_big_test); on Windows
+// too, rig build of a program given C compiled hosted against the
 // Windows SDK's headers, not as a NAME.c is (sdk_compile_command), which
 // defines the functions of the printf family it calls and the options
 // functions as COMDATs, as the runtime's are: it links though the program
@@ -2072,12 +2074,12 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 }
 
 // `text` written to .build/tests/c-link/NAME, for link_order_test,
-// link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
-// gs_program, gs_init_test, gs_own_parts_test, plain_directories_test,
-// tls_callbacks_test, initialisers_test, initialiser_ends_test,
-// wide_specifiers_test, c_stack_cookie_test, c_libraries_test,
-// c_stack_overflow_test, library_exit_test and c_calls_rig_test: its path,
-// or {} with *why set.
+// link_not_at_compile_time_test, link_for_rig_test_test, link_too_big_test,
+// sdk_stdio_test, gs_program, gs_init_test, gs_own_parts_test,
+// plain_directories_test, tls_callbacks_test, initialisers_test,
+// initialiser_ends_test, wide_specifiers_test, c_stack_cookie_test,
+// c_libraries_test, c_stack_overflow_test, library_exit_test and
+// c_calls_rig_test: its path, or {} with *why set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -2399,6 +2401,52 @@ static String initialisers_test(Arena *a, String rig) {
 }
 
 #ifdef _WIN32
+// rig build, in .build/tests/c-link, of a program given C whose variable, of
+// zeros, which take no room in a file, is larger than Windows runs (spec
+// 9.4). That's known once the program is linked, and no place in the source
+// is at fault: rig says so with none, exits with 1 and leaves no executable.
+// {} when it does, otherwise why not.
+static String link_too_big_test(Arena *a, String rig) {
+    String why = {};
+    String c = c_link_file(a, "too_big.c",
+                           "char rig_test_huge[1997000000];\n"
+                           "int rig_test_huge_first(void) { return rig_test_huge[0]; }\n",
+                           &why);
+    c_link_file(a, "too_big.rig",
+                "rig_test_huge_first :: () -> s32 #foreign libc;\n"
+                "main :: () { rig_test_huge_first(); }\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, c, &clang);
+    if (why.count) return why;
+    why = c_build_step(a, "clang", c_compile_command(a, clang, c, "", false, str(".build/tests/c-link/too_big.obj")));
+    if (why.count) return why;
+    String program = str(".build/tests/c-link/too_big.exe");
+    remove(string_cstr(a, program));  // an earlier run's, had it been left
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str("too_big.rig"));
+    array_add(&argv, str("--quiet"));
+    array_add(&argv, str("--link"));
+    array_add(&argv, str("too_big.obj"));
+    Process_Result ran = {};
+    bool started = run(a, argv, str(".build/tests/c-link"), &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String expected = str("rig: error: the program and its variables take more than 1996488704 bytes, the most "
+                          "Windows runs\n");
+    String err = normalise_newlines(a, ran.err);
+    if (!string_eq(err, expected)) return first_difference(a, "stderr", expected, err);
+    if (ran.exit_code != 1 || ran.out.count) {
+        return string_printf(a, "exit code " STR_FMT " and %lld bytes on stdout, expected 1 and none",
+                             STR_ARG(exit_code_text(a, ran.exit_code)), (long long)ran.out.count);
+    }
+    if (os_file_exists(program)) return string_printf(a, "rig build left " STR_FMT, STR_ARG(program));
+    return {};
+}
+
 // clang's command line for C built against the Windows SDK's headers: the
 // C at `source` into `object`, C17 at -O2, every warning an error, for the
 // target rig builds for. scripts\get_raylib.bat compiles raylib against the
@@ -18688,6 +18736,8 @@ int main(int argc, char **argv) {
     add_test(&list, "a C object's constructors run before main, and its destructors after the exit handlers", "one-off",
              [](Job *job, Arena *a) { job_report(job, initialisers_test(a, runner_rig)); });
 #ifdef _WIN32
+    add_test(&list, "a C object's variable larger than Windows runs is an error, with no executable", "one-off",
+             [](Job *job, Arena *a) { job_report(job, link_too_big_test(a, runner_rig)); });
     add_test(&list, "a C object built with the Windows SDK's headers shares printf and its options with the program",
              "one-off", [](Job *job, Arena *a) { job_report(job, sdk_stdio_test(a, runner_rig, false)); });
     add_test(&list, "a static library holding that object shares them too", "one-off",
