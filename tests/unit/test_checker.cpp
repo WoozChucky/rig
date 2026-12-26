@@ -21604,6 +21604,18 @@ TEST(operators_compared_early_look_up_no_more) {
                                      "main :: () { }\n"),
               "7:21: 'T' isn't generic, so it takes no arguments\n"
               "8:21: 'U' isn't generic, so it takes no arguments\n");
+
+    // One whose operand's name doesn't tell its type, J.Y, is compared with
+    // those before it too, told as theirs are.
+    write_scope_module(&a, dir, "m", "module.rig", "Y :: struct { v: int; }\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nJ :: #import \"m\";\nA :: struct { v: int; }\nG :: #run f(1);\n"
+                           "f :: (x: $T) -> int { a: A; b := a - a; return 1; }\n"
+                           "operator - :: (a: A, b: A) -> int { return 1; }\n"
+                           "operator - :: (a: Y, b: A) -> int { return 1; }\n"
+                           "operator - :: (a: J.Y, b: A) -> int { return 1; }\n"
+                           "main :: () { }\n"),
+              "main.rig:8:1: 'operator-(Y, A)' is already declared at DIR/main.rig:7:1\n");
     arena_free(&a);
 }
 
