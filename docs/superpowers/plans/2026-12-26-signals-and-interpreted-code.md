@@ -63,6 +63,7 @@
 - A signal still waiting, blocked, when a run ends is delivered then, and may end rig. The built program would have ended without it.
 - `os_end_with` blocks every signal while it writes its one line. If nobody reads a full stderr pipe, Ctrl+C no longer ends that write (from reading the code).
 - A `#run` that leaves a timer firing, whose handler `sigaction` installed without `SA_RESTART`, can cost rig output when the pipe that takes it is full: C's stream drops what a write cut short by the signal was given. With such a timer every 0.2 ms and a reader 0.7 s late, 64 KiB of 250,152 bytes of diagnostics came out; on main, where the timer interrupts the waiting thread, all of them. A built program's own `printf` loses output the same way, and `signal`'s handlers restart the write.
+- In `rig lsp-check` SIGTERM is the server's end, whatever a `#run` blocks: one that blocks it, sends it to itself and takes it with `sigwait` may end the check. So it was on main: 28 of 1,000 runs there, 6 of 1,000 with the change.
 
 ## Review Focus
 
@@ -139,5 +140,5 @@ Expected, beside bash's own lines on the processes killed: three lines with `0 f
 
 ## Settled
 
-- **While a `#run` that blocks Ctrl+C or SIGTERM is running, they wait,** as in the built program. A program that takes one of them with `sigwait` works interpreted. The cost: a `#run` that blocks both and never ends has to be ended with Ctrl+\ or SIGKILL. Leaving SIGINT, SIGTERM and SIGHUP to the waiting thread, as on main, would keep the issue for those three.
+- **While a `#run` that blocks Ctrl+C or SIGTERM is running, they wait,** as in the built program. A program that takes one of them with `sigwait` works interpreted, but for SIGTERM in `rig lsp-check` (Limits). The cost: a `#run` that blocks both and never ends has to be ended with Ctrl+\ or SIGKILL. Leaving SIGINT, SIGTERM and SIGHUP to the waiting thread, as on main, would keep the issue for those three.
 - **It isn't merged before the Mac script above has passed on a Mac.**
