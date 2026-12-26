@@ -231,9 +231,7 @@ struct Ast_Type : Ast {
                                 // (resolve_qualified_name, find_qualified, and check_generic_shadows for a
                                 // generic struct's own field's type); null when it names none
     Type *resolved;             // the type it resolved to, the last time the checker resolved it with no
-                                // mistake (checker.cpp's resolve_written); null until then. An enum's integer
-                                // type's, once set, says a decider found it already, and the enum keeps that
-                                // one (check_enum_type)
+                                // mistake (checker.cpp's resolve_written), for an editor; null until then
 };
 
 struct Ast_Param : Ast {
@@ -1334,6 +1332,15 @@ struct Constant_Not_A_Type {
     s64 message;
 };
 
+// A name an import gave a top-level #if's condition, or what one reached:
+// the name, where it's written, and the declaration it meant when the #if
+// was decided (Ast_File.decided_names).
+struct Decided_Name {
+    String name;
+    Position at;
+    Ast *decl;
+};
+
 // A scope the checker opened in editor mode (Ast_File.kept_scopes): the
 // node whose scope it is, its owner, and the owner of the scope open around
 // it. An owner is an enum (its members), a block, an if or a switch (the
@@ -1490,6 +1497,14 @@ struct Ast_File {
     // that repeat X's own mistake and frees the list, at its end or as a
     // #run's exit() ends the process (checker.cpp's withdraw_at_exit).
     Array<Constant_Not_A_Type> constants_not_types;
+    // Each name a decider found among the imports' (spec 4.9), in the order
+    // it looked, one use more than once maybe: a branch taken then or later
+    // may change what it means, which check() looks at first
+    // (checker.cpp's check_decided_names), freeing the list.
+    Array<Decided_Name> decided_names;
+    s64 base_files;  // how many files were read when the decider was made, those outside every #if; a
+                     // file numbered from here on was read by a branch's #load or #import, or by a file
+                     // one of those read. 0 in a program with no top-level #if
     // Editor mode (issue #309): the program is checked for an editor, which
     // reads what every written name means once it's checked (names.h's
     // index), so the checker keeps a little more for it, after everything
@@ -1520,7 +1535,9 @@ struct Ast_File {
     // it reaches, as at one that failed: what lies past it isn't said.
     // Top-level #runs never run in a check anyway, and nothing else runs
     // code while compiling, so no #library is opened either. rig build, rig
-    // test and rig check never set it. False by default.
+    // test and rig check never set it, but check() itself does in a program
+    // whose #ifs were decided on a name that means something else now
+    // (checker.cpp's check_decided_names). False by default.
     bool no_compile_time_code;
     // In editor mode, the shadow of each generic procedure that isn't
     // broken, in the order of procs (check_generic.cpp's

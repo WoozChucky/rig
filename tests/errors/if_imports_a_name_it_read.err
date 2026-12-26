@@ -1,0 +1,3 @@
+tests/errors/if_imports_a_name_it_read.rig:9:22: error: 'Color' is both left's (at @PROJECT@/modules/left/module.rig:7:1) and right's (at @PROJECT@/modules/right/module.rig:3:1); import one by name, as in L :: #import "left";
+    Pen :: struct { ink: Color; paper: Color; }
+                         ^

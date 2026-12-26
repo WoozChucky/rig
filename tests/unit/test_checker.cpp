@@ -20376,21 +20376,195 @@ TEST(scopes_hide_and_show) {
     arena_free(&a);
 }
 
-TEST(an_enum_keeps_the_type_a_condition_read) {
-    // m's Byte, which the first #if read, is hidden by the program's own
-    // when the program is checked. The enum stays over the one read: S was
-    // laid out with it.
+TEST(a_name_a_condition_read_keeps_its_meaning) {
+    // A name a top-level #if's condition reached through an import, which a
+    // taken branch then declares, or imports a second of, would have two
+    // meanings in one program (issue #436): an error, at the first use the
+    // conditions reached, however many they reached. m's Byte is a u8, and
+    // the other Bytes are u16s, but for a procedure and a named import among
+    // the branch's own: loaded.rig's, n's, and those of k's, own's, hidden's
+    // and other's own #ifs.
     Arena a = arena_make();
-    String dir = checker_test_directory(&a, "an_enum_keeps_the_type_a_condition_read");
+    String dir = checker_test_directory(&a, "a_name_a_condition_read");
+    write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\nLEVEL :: 2;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "Byte :: u16;\n");
+    write_scope_module(&a, dir, "k", "module.rig", "#if true { Byte :: u16; }\n");
+    write_scope_module(&a, dir, "own", "module.rig", "#import \"m\";\n#if size_of(Byte) == 1 { Byte :: u16; }\n");
+    write_scope_module(&a, dir, "hidden", "module.rig",
+                       "#import \"m\";\n#scope_module\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { Byte :: u16; }\n");
+    write_scope_module(&a, dir, "other", "module.rig",
+                       "#import \"n\";\n#scope_module\n#if size_of(Byte) == 2 { Byte :: u16; }\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/loaded.rig", STR_ARG(dir)), str("Byte :: u16;\n")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/reads.rig", STR_ARG(dir)),
+                        str("#if size_of(Byte) == 1 { one :: 1; }\n#scope_file\nByte :: u16;\n")));
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/imports.rig", STR_ARG(dir)),
+                        str("#if size_of(Byte) == 1 { one :: 1; }\n#scope_file\n#import \"n\";\n")));
+    const char *written = "'Byte' is declared in a top-level #if, so it can't decide another top-level #if";
+    const char *read = "'Byte' is loaded by a #load in a top-level #if, so it can't decide another top-level #if";
+    const char *both_n = "'Byte' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
+                         "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";";
+    const char *both_k = "'Byte' is both m's (at DIR/modules/m/module.rig:1:1) and k's (at "
+                         "DIR/modules/k/module.rig:1:12); import one by name, as in M :: #import \"m\";";
+    const char *const programs[][3] = {
+        // The branch declares it, whatever way the condition reached m's.
+        {"S :: struct { b: Byte; }\n#if size_of(S) == 1 { Byte :: u16; }", "main.rig:2:18", written},
+        {"#if size_of(Byte) == 1 { Byte :: u16; }", "main.rig:2:13", written},
+        {"#if Byte == u8 { Byte :: () {} }", "main.rig:2:5", written},
+        {"#if size_of(Byte) == 1 { Byte :: #import \"n\"; }", "main.rig:2:13", written},
+        {"xs: [3]Byte;\n#if xs.count == 3 { Byte :: u16; }", "main.rig:2:8", written},
+        {"E :: enum Byte { A; }\nS :: struct { e: E; }\n#if size_of(S) == 1 { Byte :: u16; }", "main.rig:2:11",
+         written},
+        {"A :: B; B :: #type [2]Byte; N :: size_of(A);\n#if N == 2 { Byte :: u16; }", "main.rig:2:23", written},
+        {"Box :: struct (T: Type) { v: T; }\n#if size_of(Box(Byte)) == 1 { Byte :: u16; }", "main.rig:3:17", written},
+        {"Box :: struct (T: Type) { v: T; b: Byte; }\n#if size_of(Box(int)) == 16 { Byte :: u16; }", "main.rig:2:36",
+         written},
+        // Another #if's branch does, before it or after it, nested or not.
+        {"#if true { Byte :: u16; }\n#if size_of(Byte) == 1 { one :: 1; }", "main.rig:3:13", written},
+        {"#if size_of(Byte) == 1 { one :: 1; }\n#if false { } else { #if true { Byte :: u16; } }", "main.rig:2:13",
+         written},
+        // A file or a module a branch brings has it.
+        {"#if size_of(Byte) == 1 { #load \"loaded.rig\"; }", "main.rig:2:13", read},
+        {"S :: struct { b: Byte; }\n#if size_of(S) == 1 { #import \"n\"; }", "main.rig:2:18", both_n},
+        {"#if size_of(Byte) == 1 { #import \"k\"; }", "main.rig:2:13", both_k},
+        {"#import \"k\";\n#if size_of(Byte) == 1 { one :: 1; }", "main.rig:3:13", both_k},
+        // The condition is in a file a branch loads, which has its own.
+        {"#if true { #load \"reads.rig\"; }", "reads.rig:1:13", read},
+        {"#if true { #load \"imports.rig\"; }", "imports.rig:1:13", both_n},
+        // The condition and the branch are a module's, in its scope.
+        {"#import \"own\";", "modules/own/module.rig:2:13", written},
+        // The program's condition read it first, where it's still m's.
+        {"#import \"hidden\";\n#if size_of(Byte) == 1 { one :: 1; }", "modules/hidden/module.rig:3:18", written},
+        // One error, however many uses the conditions reached.
+        {"S :: struct { b: Byte; bs: [2]Byte; }\nT :: struct { b: Byte; }\n"
+         "#if size_of(S) == 3 && size_of(T) == 1 && size_of(Byte) == 1 { Byte :: u16; }",
+         "main.rig:2:18", written},
+    };
+    for (s64 i = 0; i < (s64)(sizeof programs / sizeof *programs); i++) {
+        CHECK_STR(check_scoped(&a, dir,
+                               string_cstr(&a, string_printf(&a, "#import \"m\";\n%s\nmain :: () { }\n",
+                                                             programs[i][0]))),
+                  string_cstr(&a, string_printf(&a, "%s: %s\n", programs[i][1], programs[i][2])));
+    }
+    // The import the condition reads through may be its file's alone.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#scope_file\n#import \"m\";\n#if size_of(Byte) == 1 { Byte :: u16; }\n"
+                           "main :: () { }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:3:13: %s\n", written)));
+    CHECK_STR(check_scoped(&a, dir,
+                           "#scope_file\n#import \"m\";\n#if size_of(Byte) == 1 { #import \"n\"; }\n"
+                           "main :: () { }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:3:13: %s\n", both_n)));
+    // Two names, each once.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nN :: size_of(Byte) + LEVEL;\n#if N == 3 { Byte :: u16; LEVEL :: 3; }\n"
+                           "main :: () { }\n"),
+              "main.rig:2:14: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"
+              "main.rig:2:22: 'LEVEL' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // Nor is one name of two imports one mistake: the program's is m's, the
+    // module's n's.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n#import \"other\";\n#if size_of(Byte) == 1 { Byte :: u16; }\n"
+                           "main :: () { }\n"),
+              "main.rig:3:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"
+              "modules/other/module.rig:3:13: 'Byte' is declared in a top-level #if, so it can't decide another "
+              "top-level #if\n");
+    arena_free(&a);
+}
+
+TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
+    // The #if's branches were picked on m's Byte, so nothing found wrong in
+    // the program they make is said, big's having no declaration among it,
+    // nor in what no branch touches, Y and K, nor that X, which needs K, is
+    // no type. Where the name changed only through a mistake said already, a
+    // syntax error or a name declared twice, that one is said in its place,
+    // and what else is wrong in the program, y's value, is still said.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_name_that_changed");
     write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "Byte :: u16;\n");
+    write_scope_module(&a, dir, "twice", "module.rig", "#if true { Byte :: u16; }\nByte :: u8;\n");
+    write_scope_module(&a, dir, "hid", "module.rig",
+                       "#scope_module\n#if true { Byte :: u16; }\n#scope_export\nByte :: u8;\n");
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\n"
-                           "E :: enum Byte { A; }\n"
-                           "S :: struct { e: E; }\n"
-                           "#if size_of(S) == 1 { Byte :: u16; }\n"
-                           "main :: () { n := 1 / (size_of(E) - size_of(S)); n = 1 / (size_of(Byte) - 2); }\n"),
-              "main.rig:5:21: division by zero\n"
-              "main.rig:5:56: division by zero\n");
+                           "S :: struct { b: Byte; }\n"
+                           "#if size_of(S) == 1 { Byte :: u16; small :: () {} } else { big :: () {} }\n"
+                           "T :: struct { b: Byte; }\n"
+                           "Y : int = \"text\";\n"
+                           "X :: K + 1;\n"
+                           "K :: 1 + \"a\";\n"
+                           "main :: () { s: S; t: T; s.b = 300; s.b = t.b; big(); x: X; }\n"),
+              "main.rig:2:18: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // So it is with a second import's Byte, whose every use would say it's
+    // both's.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n"
+                           "S :: struct { b: Byte; c: Byte; }\n"
+                           "#if size_of(S) == 2 { #import \"n\"; } else { big :: () {} }\n"
+                           "main :: () { x: Byte = 300; big(); }\n"),
+              "main.rig:2:18: 'Byte' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
+              "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { Byte :: 3 4; }\n"
+                           "main :: () { y: int = \"a\"; }\n"),
+              "main.rig:3:33: expected ';', found integer literal\n"
+              "main.rig:4:23: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"twice\";\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { one :: 1; }\n"
+                           "main :: () { y: int = \"a\"; }\n"),
+              "main.rig:4:23: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "modules/twice/module.rig:2:1: 'Byte' is already declared at DIR/modules/twice/module.rig:1:12\n");
+    // Nor is it said where the module is left with no public Byte.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"hid\";\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { one :: 1; }\n"
+                           "main :: () { y: int = \"a\"; }\n"),
+              "main.rig:4:23: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "modules/hid/module.rig:4:1: 'Byte' is already declared at DIR/modules/hid/module.rig:2:12\n");
+    // Another condition's error stays, said before.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n#if nope { one :: 1; }\n"
+                           "#if size_of(Byte) == 1 { Byte :: u16; }\nmain :: () { }\n"),
+              "main.rig:2:5: unknown identifier 'nope'\n"
+              "main.rig:3:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // So does the error of another name declared twice, which check() says
+    // before it looks the names up again.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n#if size_of(Byte) == 1 { Byte :: u16; }\nA :: 1;\nA :: 2;\n"
+                           "main :: () { }\n"),
+              "main.rig:2:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"
+              "main.rig:4:1: 'A' is already declared at DIR/main.rig:3:1\n");
+    arena_free(&a);
+}
+
+TEST(a_branch_declares_what_no_condition_read) {
+    // A branch may declare a name an import has when no condition reached it
+    // there: none at all, a branch not taken's, a condition of a module's
+    // own, another file's #scope_file one, a second module's the program
+    // doesn't see, m's own again, and one the condition's struct only
+    // points at. Every use then means one thing: each division is by zero.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_branch_declares_what_no_condition_read");
+    write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\n");
+    write_scope_module(&a, dir, "reads", "module.rig",
+                       "#import \"m\";\nR :: struct { b: Byte; }\n#if size_of(R) == 1 { ONE :: 1; }\n");
+    write_scope_module(&a, dir, "hides", "module.rig", "#scope_module\nByte :: u16;\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/alone.rig", STR_ARG(dir)),
+                        str("#scope_file\n#if true { Byte :: u16; }\n")));
+    const char *const programs[][2] = {
+        {"T :: struct { b: Byte; }\n#if OS == OS { Byte :: u16; }", "size_of(T) - 2"},
+        {"S :: struct { b: Byte; }\n#if size_of(S) == 2 { Byte :: u16; }", "size_of(S) - size_of(Byte)"},
+        {"#import \"reads\";\nN :: size_of(R) + 1;\n#if N == 2 { Byte :: u16; }", "size_of(R) + 1 - size_of(Byte)"},
+        {"#load \"alone.rig\";\n#if size_of(Byte) == 1 { one :: 1; }", "size_of(Byte) - 1"},
+        {"#if size_of(Byte) == 1 { #import \"hides\"; H :: #import \"hides\"; }", "size_of(Byte) - 1"},
+        {"#if size_of(Byte) == 1 { #import \"m\"; }", "size_of(Byte) - 1"},
+        {"S :: struct { p: *Byte; }\n#if size_of(S) == 8 { Byte :: u16; }", "size_of([1]Byte) - 2"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof programs / sizeof *programs); i++) {
+        CHECK_STR(check_scoped(&a, dir,
+                               string_cstr(&a, string_printf(&a, "main :: () { n := 1 / (%s); }\n#import \"m\";\n%s\n",
+                                                             programs[i][1], programs[i][0]))),
+                  "main.rig:1:21: division by zero\n");
+    }
     arena_free(&a);
 }
 
@@ -20511,9 +20685,9 @@ TEST(import_ambiguity) {
 }
 
 TEST(import_ambiguity_after_an_if) {
-    // An enum's type a top-level #if's condition looked at, for the enum's
-    // size, is looked at again once the program is whole: the #if's branch
-    // may import another of its name.
+    // The name of an enum's type, which a top-level #if's condition read for
+    // the enum's size, is looked up again once the program is whole: the
+    // #if's branch may import another of its name (issue #436).
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "import_ambiguity_after_an_if");
     write_scope_module(&a, dir, "m", "module.rig", "Word :: u8;\n");

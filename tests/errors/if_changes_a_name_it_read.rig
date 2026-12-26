@@ -1,0 +1,14 @@
+// A top-level #if's condition read Basic's File_Mode, through a struct and a
+// constant, and Basic's PI; the branches taken then declare both, so each
+// name would mean two things (issue #436, spec 4.9). It's said once for
+// each, at the first use a condition reached, and nothing else is: neither
+// the mistake in main nor what the branches picked lack. Nor does the #run
+// run: it would print.
+#import "Basic";
+Log :: struct { mode: File_Mode; count: int; }
+SIZE :: size_of(Log);
+#if SIZE > 0 && PI > 3 { File_Mode :: u8; } else { never :: () {} }
+#if true { PI :: 3; }
+RAN :: #run ran();
+ran :: () -> int { print("ran\n"); return 1; }
+main :: () { mode: File_Mode = 300; never(); }

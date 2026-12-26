@@ -1050,6 +1050,49 @@ TEST(an_enum_a_top_level_if_worked_out_keeps_its_scope) {
     arena_free(&a);
 }
 
+TEST(a_program_whose_ifs_read_another_meaning_keeps_its_links) {
+    // A name a top-level #if's condition read that means something else once
+    // the branch is taken is the one error said (checker.cpp's
+    // check_decided_names), but the rest of the program is still worked out,
+    // so an editor has the links in every body while the error stands.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_program_whose_ifs_read_another_meaning");
+    write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\n");
+    const char *text = "#import \"m\";\n"
+                       "#if size_of(Byte) == 1 { Byte :: u16; }\n"
+                       "P :: struct { x: int; }\n"
+                       "main :: () { p: P; p.x = 1; }\n";
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str(text)));
+    Diagnostics d = {};
+    Load_Options options = {};
+    options.editor = true;
+    Ast_File *file = load_program(&a, &d, path, str(text), &options);
+    CHECK_STR(file->load_failure, "");
+    check(file, &a, &d);
+    CHECK_STR(messages(&a, &d),
+              "2:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    Names n = {};
+    names_build(&n, file, &d);
+    String why = {};
+    CHECK(names_check(&n, file, &why));
+    CHECK_STR(why, "");
+    // Each reference on line 4 of main.rig, in the index's order (a field
+    // before what it's read from), and the place its declaration is at.
+    String found = string_printf(&a, "");
+    for (s64 i = 0; i < n.references.count; i++) {
+        Name_Reference *r = &n.references[i];
+        if (!string_eq(d.files[r->at.file].path, path) || r->at.line != 4) continue;
+        Position to = n.declarations[r->declaration].decl->pos;
+        found = string_printf(&a, STR_FMT "4:%d -> %d:%d\n", STR_ARG(found), r->at.col, to.line, to.col);
+    }
+    CHECK_STR(found, "4:17 -> 3:1\n4:22 -> 3:15\n4:20 -> 4:14\n");
+    names_free(&n);
+    check_kept_free(file);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 // The name top-level declaration `decl` declares, for the_top_level_is_kept.
 static String top_level_name(Ast *decl) {
     switch (decl->kind) {

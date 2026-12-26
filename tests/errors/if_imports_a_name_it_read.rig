@@ -1,0 +1,13 @@
+// A top-level #if's condition read left's Color, through a struct, and the
+// branch taken imports right, which has a Color too, so the name would mean
+// neither (issue #436, spec 4.9). It's said once, at the first use the
+// condition reached, though every use of Color is of both, and nothing else
+// is: not what the branch picked lacks. Nor does the #run run: it would
+// print.
+#import "Basic";
+#import "left";
+Pen :: struct { ink: Color; paper: Color; }
+#if size_of(Pen) == 16 { #import "right"; } else { never :: () {} }
+RAN :: #run ran();
+ran :: () -> int { print("ran\n"); return 1; }
+main :: () { ink: Color = 300; never(); }
