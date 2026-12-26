@@ -1026,7 +1026,7 @@ static bool outgrown(Arena *a, Ir_Module *m, Target t, String executable, bool l
 // executable (copy_libraries). Returns the exit code. Lowering's errors are
 // printed as diagnostics, and nothing is written; those of a program that
 // takes more memory than it can (llvm_emit_object, outgrown) are too, and
-// leave no executable. The rest are said as "rig: error: ...", a copy that
+// make no executable. The rest are said as "rig: error: ...", a copy that
 // failed with `workspace` before it, empty for rig build's program,
 // "workspace 'NAME': " for a workspace's, as a build program's workspaces
 // may each copy libraries. c->times gets LLVM's parts' times (Llvm_Times)
