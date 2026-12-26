@@ -20483,6 +20483,8 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
     write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\n");
     write_scope_module(&a, dir, "n", "module.rig", "Byte :: u16;\n");
     write_scope_module(&a, dir, "twice", "module.rig", "#if true { Byte :: u16; }\nByte :: u8;\n");
+    write_scope_module(&a, dir, "hid", "module.rig",
+                       "#scope_module\n#if true { Byte :: u16; }\n#scope_export\nByte :: u8;\n");
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\n"
                            "S :: struct { b: Byte; }\n"
@@ -20512,6 +20514,12 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
                            "main :: () { y: int = \"a\"; }\n"),
               "main.rig:4:23: a value of type 'string' doesn't convert to 'int' implicitly\n"
               "modules/twice/module.rig:2:1: 'Byte' is already declared at DIR/modules/twice/module.rig:1:12\n");
+    // Nor is it said where the module is left with no public Byte.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"hid\";\nS :: struct { b: Byte; }\n#if size_of(S) == 1 { one :: 1; }\n"
+                           "main :: () { y: int = \"a\"; }\n"),
+              "main.rig:4:23: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "modules/hid/module.rig:4:1: 'Byte' is already declared at DIR/modules/hid/module.rig:2:12\n");
     // Another condition's error stays, said before.
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\n#if nope { one :: 1; }\n"

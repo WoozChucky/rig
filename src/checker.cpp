@@ -904,7 +904,7 @@ Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
         // Nothing found above can change so: a second declaration of a name
         // in its own set is an error of its own (declare_top_level), as one
         // of Preload's names is.
-        if (c->deciding && !quiet) array_add(&c->file->decided_names, {name, at, first});
+        if (c->deciding) array_add(&c->file->decided_names, {name, at, first});
         return first;
     }
     if (guess) return guess;
