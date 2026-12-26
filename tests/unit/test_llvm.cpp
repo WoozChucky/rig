@@ -321,31 +321,37 @@ TEST(llvm_refuses_a_frame_too_big) {
     // wrong (spec 9.4), on every system, and no object is left: a
     // variable's, several variables' together, a C procedure's argument's,
     // or, optimised, that of a procedure another is inlined into. One the
-    // optimiser needs no memory for is fine. With Preload, whose unused
-    // procedures the optimiser removes: LLVM may put a function it makes
-    // where one of them was.
+    // optimiser needs no memory for is fine. It's reported at the largest
+    // of the procedure's variables, or at its name when most of the frame is
+    // that of others inlined into it. With Preload, whose unused procedures
+    // the optimiser removes: LLVM may put a function it makes where one of
+    // them was.
     static const struct {
         const char *source;
         bool optimize;
         const char *procedure;  // null: it's written
+        const char *at;         // the error's line and column
     } cases[] = {
-        {"main :: () { x: [2147483000]u8 = ---; x[0] = 1; }", false, nullptr},
-        {"main :: () { x: [2147483647]u8 = ---; x[0] = 1; }", false, "main"},
-        {"main :: () { x: [1099511627776]u8 = ---; x[0] = 1; }", false, "main"},
-        {"main :: () { x: [1100000000]u8 = ---; y: [1100000000]u8 = ---; x[0] = y[0]; }", false, "main"},
+        {"main :: () { x: [2147483000]u8 = ---; x[0] = 1; }", false, nullptr, ""},
+        {"main :: () { x: [2147483647]u8 = ---; x[0] = 1; }", false, "main", "1:14"},
+        {"main :: () { x: [1099511627776]u8 = ---; x[0] = 1; }", false, "main", "1:14"},
+        {"main :: () { x: [1000000000]u8 = ---;\ny: [1200000000]u8 = ---; x[0] = y[0]; }", false, "main", "2:1"},
         {"T :: struct { n: int; b: [5000000000]u8; } take :: (t: T) #foreign libc; p: *T;\n"
          "main :: () { take(p.*); }",
-         false, "main"},
-        {"main :: () { x: [3000000000]u8 = ---; x[0] = 1; }", true, nullptr},
+         false, "main", "2:14"},
+        {"main :: () { x: [3000000000]u8 = ---; x[0] = 1; }", true, nullptr, ""},
         {"take :: (p: *u8) #foreign libc; other :: () { x: [1100000000]u8 = ---; take(*x[0]); }\n"
          "main :: () { x: [1100000000]u8 = ---; take(*x[0]); other(); take(*x[0]); }",
-         true, "main"},
+         true, "main", "2:14"},
+        {"take :: (p: *u8) #foreign libc; other :: () { x: [1400000000]u8 = ---; take(*x[0]); }\n"
+         "main :: () { x: [800000000]u8 = ---; take(*x[0]); other(); take(*x[0]); }",
+         true, "main", "2:1"},
         // memset is C's name, so LLVM gives it another, and a new function
         // when the optimiser drops its unused argument.
         {"take :: (p: *u8) #foreign libc;\n"
          "memset :: (i: int) { x: [3000000000]u8 = ---; take(*x[0]); if x[1] > 5 { memset(i - 1); } }\n"
          "main :: () { memset(5); memset(6); }",
-         true, "memset"},
+         true, "memset", "2:22"},
     };
     Arena a = arena_make();
     os_make_directory(str(".build"));
@@ -355,16 +361,20 @@ TEST(llvm_refuses_a_frame_too_big) {
             if (!target_is_built((Target)t)) continue;
             remove(path);
             String error = {};
+            Diagnostics d = {};
             Ir_Module *m = lower_with_preload(&a, cases[i].source, (Target)t);
             bool ok = !cases[i].procedure;
-            CHECK_EQ(llvm_emit_object(m, (Target)t, str(path), cases[i].optimize, &a, &error), ok);
+            CHECK_EQ(llvm_emit_object(m, (Target)t, str(path), cases[i].optimize, &a, &error, nullptr, &d), ok);
             CHECK_EQ(os_file_exists(str(path)), ok);
-            String expected = {};
+            String expected = {}, reported = {};
             if (!ok) {
                 expected = string_printf(&a, "'%s' needs more than 2147483520 bytes of stack for its variables, the "
                                              "most a procedure can have", cases[i].procedure);
+                reported = string_printf(&a, "%s: " STR_FMT "\n", cases[i].at, STR_ARG(expected));
             }
             CHECK_STR(error, string_cstr(&a, expected));
+            CHECK_STR(messages(&a, &d), string_cstr(&a, reported));
+            diag_free(&d);
         }
     }
     remove(path);
