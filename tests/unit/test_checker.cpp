@@ -20822,10 +20822,11 @@ TEST(a_condition_in_what_a_branch_read_uses_what_was_read_outside) {
          "#if true { #import \"m\"; #import \"sound\"; }\n#import \"m\";", in_sound},
         {"#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr,
          "#import \"m\";\n#if true { #import \"m\"; #import \"sound\"; }", in_sound},
-        // A built-in type's name is the type's all the same, whatever constant
-        // or named import has it.
-        {"#import \"types\";\ns8 :: #import \"types\";\n#if u8 != u16 && s8 != s16" PICKS USES, nullptr, nullptr,
-         "#import \"types\";\n#if true { #import \"sound\"; }", "modules/sound/module.rig:4:18: division by zero\n"},
+        // A built-in type's name where a type goes is the type's, whatever
+        // constant or named import has it.
+        {"#import \"types\";\ns8 :: #import \"types\";\n#if size_of(u8) == 1 && size_of(s8) == 1" PICKS USES, nullptr,
+         nullptr, "#import \"types\";\n#if true { #import \"sound\"; }",
+         "modules/sound/module.rig:4:18: division by zero\n"},
     };
     check_branch_read_cases(&a, dir, cases, (s64)(sizeof cases / sizeof *cases));
 #undef USES
@@ -20956,6 +20957,105 @@ TEST(a_name_a_branchs_file_read_keeps_its_meaning) {
          ""},
     };
     check_branch_read_cases(&a, dir, cases, (s64)(sizeof cases / sizeof *cases));
+    arena_free(&a);
+}
+
+TEST(a_built_in_types_name_a_condition_read_keeps_its_meaning) {
+    // An expression's u8 is a constant called u8 when the file sees one, and
+    // the type otherwise (spec 3.1, 5.20). A condition that took it for the
+    // type is refused when a branch gives the file such a constant, or
+    // anything else of the name (issue #449): each name once, at its first
+    // use there.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_built_in_types_name");
+    write_scope_module(&a, dir, "types", "module.rig", "u8 :: 3;\nu16 :: 3;\n");
+    write_scope_module(&a, dir, "more", "module.rig", "u8 :: 4;\n");
+    write_scope_module(&a, dir, "sees", "module.rig", "#import \"types\";\n");
+    write_scope_module(&a, dir, "gains", "module.rig", "#if true { u8 :: 3; }\n");
+#define SAID(at, name, how) at ": '" name "' is " how " in a top-level #if, so it can't decide another top-level #if\n"
+#define DECLARED "declared"
+#define IMPORTED "imported by an #import"
+#define LOADED "loaded by a #load"
+#define BOTH \
+    "main.rig:2:5: 'u8' is both types's (at DIR/modules/types/module.rig:1:1) and more's (at " \
+    "DIR/modules/more/module.rig:1:1); import one by name, as in T :: #import \"types\";\n"
+    const Branch_Read_Case refused[] = {
+        {nullptr, nullptr, nullptr,
+         "#if true { u8 :: 3; u16 :: 3; }\n#if u8 == u16 { }\n#if u8 == u8 { }\nX : u8 = 300;",
+         SAID("main.rig:2:5", "u8", DECLARED) SAID("main.rig:2:11", "u16", DECLARED)},
+        // The condition's own branch, and one after it.
+        {nullptr, nullptr, nullptr, "#if u8 != u16 { u8 :: 3; }", SAID("main.rig:1:5", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if u8 != u16 { }\n#if true { u8 :: 3; }", SAID("main.rig:1:5", "u8", DECLARED)},
+        // Through a constant, an alias, and behind a '*'.
+        {nullptr, nullptr, nullptr, "SAME :: u8 == u16;\n#if true { u8 :: 3; }\n#if !SAME { }",
+         SAID("main.rig:1:9", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "Byte :: u8;\n#if true { u8 :: 3; }\n#if size_of(Byte) == 1 { }",
+         SAID("main.rig:1:9", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if true { u8 :: 3; }\n#if *u8 != *u16 { }", SAID("main.rig:2:6", "u8", DECLARED)},
+        // A procedure, a variable and a named import have the name too.
+        {nullptr, nullptr, nullptr, "#if true { u8 :: () { } }\n#if u8 != u16 { }",
+         SAID("main.rig:2:5", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if true { u8 := 3; }\n#if u8 != u16 { }", SAID("main.rig:2:5", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if true { u8 :: #import \"types\"; }\n#if u8 != u16 { }",
+         SAID("main.rig:2:5", "u8", DECLARED)},
+        // A file or a module a branch brings, or one an #if gives it.
+        {nullptr, nullptr, "u8 :: 3;\n", "#if true { #load \"x.rig\"; }\n#if u8 != u16 { }",
+         SAID("main.rig:2:5", "u8", LOADED)},
+        {nullptr, nullptr, nullptr, "#if true { #import \"more\"; }\n#if u8 != u16 { }",
+         SAID("main.rig:2:5", "u8", IMPORTED)},
+        {nullptr, nullptr, nullptr, "#import \"gains\";\n#if u8 != u16 { }", SAID("main.rig:2:5", "u8", DECLARED)},
+        {nullptr, nullptr, nullptr, "#if true { #import \"types\"; #import \"more\"; }\n#if u8 != s8 { }", BOTH},
+        // Two modules' outside every #if is no changed name, so the rest of
+        // the program is told on.
+        {nullptr, nullptr, nullptr, "#import \"types\"; #import \"more\";\n#if u8 != s8 { }\nX : int = \"a\";",
+         BOTH "main.rig:3:11: a value of type 'string' doesn't convert to 'int' implicitly\n"},
+        // A module read outside every #if, which only a branch's #import
+        // shows, or one in a file or a module a branch read.
+        {nullptr, nullptr, nullptr, "#import \"sees\";\n#if true { #import \"types\"; }\n#if u8 != s8 { }",
+         SAID("main.rig:3:5", "u8", IMPORTED)},
+        {nullptr, nullptr, "#import \"types\";\n", "#import \"sees\";\n#if true { #load \"x.rig\"; }\n#if u8 != s8 { }",
+         SAID("main.rig:3:5", "u8", IMPORTED)},
+        {"#import \"types\";\n#if u8 != s8 { }\n", nullptr, nullptr,
+         "#import \"sees\";\n#if true { #import \"sound\"; }",
+         SAID("modules/sound/module.rig:2:5", "u8", IMPORTED)},
+        {"u8 :: 3;\n#if u8 != s8 { }\n", nullptr, nullptr, "#if true { #import \"sound\"; }",
+         SAID("modules/sound/module.rig:2:5", "u8", IMPORTED)},
+        // Another mistake in the name's declaration is the one said.
+        {nullptr, nullptr, nullptr, "#if true { u8 :: 3 4; }\n#if u8 != s8 { }",
+         "main.rig:1:20: expected ';', found integer literal\n"},
+        {nullptr, nullptr, nullptr, "#if true { u8 :: s16; }\n#if u8 != s8 { }",
+         "main.rig:1:12: 'u8' is a built-in type\n"},
+        {nullptr, nullptr, nullptr, "#if true { u8 :: struct { } }\n#if u8 != s8 { }",
+         "main.rig:1:12: 'u8' is a built-in type\n"},
+    };
+    check_branch_read_cases(&a, dir, refused, (s64)(sizeof refused / sizeof *refused));
+#undef BOTH
+#undef LOADED
+#undef IMPORTED
+#undef DECLARED
+#undef SAID
+    // Everywhere else the name means one thing: each division is by zero.
+    // SAME is the condition's answer and the body's, the constant declared
+    // outside every #if or in no branch taken; a type written as one is the
+    // type, whatever a branch declares.
+#define SAME(condition)                                     \
+    "\n#if " condition " { ZERO :: 0; } else { ZERO :: 1; }\n" \
+    "f :: () { n := 1 / (ZERO + cast(int) !(" condition ")); }"
+    const char *const fine[] = {
+        "u8 :: 3; u16 :: 3;" SAME("u8 == u16"),
+        "#import \"types\";" SAME("u8 == u16"),
+        "#if false { u8 :: 3; u16 :: 3; }" SAME("u8 != u16"),
+        "#if true { #load \"x.rig\"; }" SAME("u8 != u16"),
+        "T :: #import \"types\";" SAME("u8 != u16 && T.u8 == T.u16"),
+        "#if true { u8 :: 3; }" SAME("size_of(u8) == 1 && cast(u8) 3 == 3 && []u8 != []u16 && #type u8 != #type u16"),
+        "Box :: struct (T: Type) { v: T; u: u8; } #if true { u8 :: 3; }" SAME("size_of(Box(u8)) == 2"),
+    };
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/x.rig", STR_ARG(dir)), str("#scope_file\nu8 :: 3;\nu16 :: 3;\n")));
+    for (s64 i = 0; i < (s64)(sizeof fine / sizeof *fine); i++) {
+        CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%s\nmain :: () { }\n", fine[i]))),
+                  "main.rig:3:18: division by zero\n");
+    }
+#undef SAME
     arena_free(&a);
 }
 

@@ -890,6 +890,17 @@ static void look_in_imports(Checker *c, Array<s32> *imports, String name, Import
     }
 }
 
+// Whether position `at` is in the text from `start` to just before `end`.
+static bool within(Checker *c, Position at, Position start, Position end) {
+    return at.file == start.file && !ast_before(c->file, at, start) && ast_before(c->file, at, end);
+}
+
+// Notes that a decider found `decl` for `name` at `at`, null for the
+// built-in type of that name, for check_decided_names to look up again.
+static void note_decided_name(Checker *c, String name, Position at, Ast *decl) {
+    array_add(&c->file->decided_names, {name, at, decl});
+}
+
 // What `name` at `at` means, the imports having it (`found`, its first set):
 // that one; of two, neither, which is said, or the first when quiet.
 static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet, Imported_Name *found) {
@@ -901,7 +912,7 @@ static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet
     // Nothing found elsewhere can change so: a second declaration of a name
     // in its own set is an error of its own (declare_top_level), as one of
     // Preload's names is.
-    if (c->deciding) array_add(&c->file->decided_names, {name, at, found->first});
+    if (c->deciding) note_decided_name(c, name, at, found->first);
     return found->first;
 }
 
@@ -1115,7 +1126,9 @@ static Ast *find_name(Checker *c, String name, Position at) {
 // none, is freed here. After those fields, before the top level, are the
 // bindings of the instance being checked (spec 7.11), as for find_name. A
 // constant that is an alias (spec 3.22), local or top-level, is found as
-// its Ast_Alias, as find_name finds it (alias_in_place).
+// its Ast_Alias, as find_name finds it (alias_in_place). A built-in type's
+// name that a decider finds nowhere means the type, unless a branch gives it
+// a declaration: that's noted (check_decided_names).
 Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through) {
     Using_Name own;
     Using_Name *walk = through ? through : &own;
@@ -1142,7 +1155,11 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through) {
     }
     if (shadow_unsure(c, name, true, -1)) return nullptr;
     Ast *found = check_top_level_name(c, name, at);
-    if (!found) return nullptr;
+    if (!found) {
+        bool the_type = c->deciding && type_from_name(name) && !check_said_ambiguous(c, at);
+        if (the_type) note_decided_name(c, name, at, nullptr);
+        return nullptr;
+    }
     if (found->kind == AST_VAR || found->kind == AST_CONST) resolve_global(c, found);
     return alias_in_place(found);
 }
@@ -6647,7 +6664,8 @@ static void index_branches(Checker *c) {
 // (check_decided_names), as of any an import had.
 static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet) {
     // A built-in type's name, which a constant may have too, means the type
-    // here, as when a branch declares the constant (report_undeclared).
+    // here, and is refused at the end if it doesn't in a body
+    // (check_decided_names).
     if (type_from_name(name)) return nullptr;
     index_branches(c);
     s32 scope = check_scope_of(c, at.file);
@@ -6700,16 +6718,29 @@ static Ast_Load *reached_through(Checker *c, s32 file) {
     return nullptr;
 }
 
+// Whether top-level declaration `decl` is written in a branch: inside one
+// of the top-level #if chains, each of which holds those nested in it.
+static bool written_in_a_branch(Checker *c, Ast *decl) {
+    Array<Ast_If_Directive *> &ifs = c->file->ifs;
+    for (s64 i = 0; i < ifs.count; i++) {
+        if (within(c, decl->pos, ifs[i]->start, ifs[i]->span_end)) return true;
+    }
+    return false;
+}
+
 // Says that `name`, written at `at` where a top-level #if's condition reads
 // it, can't decide one: a branch declares it (spec 4.9). `joined` is its
 // declaration when that joined the top level, null when it's only written
 // in a branch. One that joined from a file a branch's #load or #import read
 // (reached_through) isn't written in the #if, so the message says how it
 // came, "'LEVEL' is imported by an #import in a top-level #if" or "is
-// loaded by a #load in a top-level #if"; the rule is the same.
-static void say_in_a_branch(Checker *c, String name, Position at, Ast *joined) {
+// loaded by a #load in a top-level #if"; the rule is the same. So is one
+// that's declared outside every #if when a branch's #import, or one in a
+// file a branch read, is what shows it (`shown`), as a built-in type's may be.
+static void say_in_a_branch(Checker *c, String name, Position at, Ast *joined, bool shown) {
     Ast_Load *through = joined ? reached_through(c, joined->pos.file) : nullptr;
-    const char *how = !through ? "declared" : through->imports >= 0 ? "imported by an #import" : "loaded by a #load";
+    bool imported = through ? through->imports >= 0 : shown;
+    const char *how = imported ? "imported by an #import" : through ? "loaded by a #load" : "declared";
     diag_error(c->diag, at, "'" STR_FMT "' is %s in a top-level #if, so it can't decide another top-level #if",
                STR_ARG(name), how);
 }
@@ -6733,44 +6764,47 @@ bool check_in_a_branch(Checker *c, String name, Position at) {
             if (found && place != BRANCH_NAME_WRITTEN) joined = n->declarations[i].decl;
         }
     }
-    if (found) say_in_a_branch(c, name, at, joined);
+    if (found) say_in_a_branch(c, name, at, joined, false);
     return found;
 }
 
 // First in check(), once the whole program's names are declared: looks up
 // again, from the same places, the names a decider found among the imports'
-// (Ast_File.decided_names). A decider knows only what's outside every
-// top-level #if, so a branch taken may have declared a name an import had,
-// which hides the import's, or imported a second module that has it. The
-// #if, and the types and constants its condition reached, were then worked
-// out with one meaning, and the rest of the program would be with another
-// (issue #436). That is what check_in_a_branch says of a name found
+// or, in an expression, took for a built-in type's (Ast_File.decided_names).
+// A decider knows only what's outside every top-level #if, so a branch taken
+// may have declared a name an import had, which hides the import's, or
+// imported a second module that has it; or given the program a constant
+// called u8, which u8 in an expression means then (spec 3.1, issue #449).
+// The #if, and the types and constants its condition reached, were then
+// worked out with one meaning, and the rest of the program would be with
+// another (issue #436). That is what check_in_a_branch says of a name found
 // nowhere outside the #ifs (say_in_a_branch), or, of two imports', what any
 // use of it is told (say_ambiguous), at the first use of the import's
-// declaration a condition reached, once however many reached it.
+// declaration, or of the type, a condition reached, once however many
+// reached it.
 //
 // The branches taken were picked on a meaning the name doesn't have, so
 // this isn't the program that was written, and nothing found wrong in it
 // from here on is said (Checker.kept_messages), nor any of its code run. A
 // name whose new declaration is in the import's own scope, or that now has
 // none, was declared twice there, and a broken one had a syntax error: said
-// already, both.
+// already, both. An alias can't be called u8, which check_const_value says.
 static void check_decided_names(Checker *c) {
     Array<Decided_Name> *names = &c->file->decided_names;
-    Table<bool> said = {};  // the imports' declarations something was said of, by their addresses
+    Table<bool> said = {};  // the declarations and built-in types something was said of, by their addresses
     for (s64 i = 0; i < names->count; i++) {
         Decided_Name *read = &(*names)[i];
-        if (table_get(&said, pointer_key((const void *const *)&read->decl))) continue;
+        const void *meant = read->decl ? (const void *)read->decl : type_from_name(read->name);
+        if (table_get(&said, pointer_key(&meant))) continue;
         Ast *now = check_top_level_name(c, read->name, read->at);
-        if (now == read->decl) continue;
+        if (now ? now == read->decl : !check_said_ambiguous(c, read->at)) continue;
         if (now) {
-            if (check_scope_of(c, now->pos.file) == check_scope_of(c, read->decl->pos.file)) continue;
+            if (read->decl && check_scope_of(c, now->pos.file) == check_scope_of(c, read->decl->pos.file)) continue;
+            if (!read->decl && now->kind == AST_CONST && may_be_alias(c, (Ast_Const *)now)) continue;
             if (is_broken_entry(now)) continue;
-            say_in_a_branch(c, read->name, read->at, now);
-        } else if (!check_said_ambiguous(c, read->at)) {
-            continue;
+            say_in_a_branch(c, read->name, read->at, now, !read->decl && !written_in_a_branch(c, now));
         }
-        table_put(&said, pointer_key((const void *const *)&read->decl), true);
+        table_put(&said, string_copy(c->arena, pointer_key(&meant)), true);
         c->kept_messages = c->diag->messages.count;
         c->file->no_compile_time_code = true;
     }

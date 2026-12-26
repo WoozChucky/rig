@@ -1,0 +1,6 @@
+tests/errors/if_changes_a_type_it_read.rig:8:5: error: 'u8' is declared in a top-level #if, so it can't decide another top-level #if
+    #if u8 == u16 { which :: "same"; } else { which :: "different"; }
+        ^
+tests/errors/if_changes_a_type_it_read.rig:8:11: error: 'u16' is declared in a top-level #if, so it can't decide another top-level #if
+    #if u8 == u16 { which :: "same"; } else { which :: "different"; }
+              ^

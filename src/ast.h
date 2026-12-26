@@ -1339,9 +1339,10 @@ struct Constant_Not_A_Type {
     s64 message;
 };
 
-// A name an import gave a top-level #if's condition, or what one reached:
-// the name, where it's written, and the declaration it meant when the #if
-// was decided (Ast_File.decided_names).
+// A name an import gave a top-level #if's condition, or what one reached,
+// or a built-in type's name read there as a value: the name, where it's
+// written, and the declaration it meant when the #if was decided, null for
+// the built-in type (Ast_File.decided_names).
 struct Decided_Name {
     String name;
     Position at;
@@ -1505,7 +1506,8 @@ struct Ast_File {
     // and frees the list, at its end or as a #run's exit() ends the process
     // (checker.cpp's withdraw_at_exit).
     Array<Constant_Not_A_Type> constants_not_types;
-    // Each name a decider found among the imports' (spec 4.9), in the order
+    // Each name a decider found among the imports', and each built-in type's
+    // it found no declaration of, in an expression (spec 4.9), in the order
     // it looked, one use more than once maybe: a branch taken then or later
     // may change what it means, which check() looks at first
     // (checker.cpp's check_decided_names), freeing the list.
