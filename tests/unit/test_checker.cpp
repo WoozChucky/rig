@@ -21106,7 +21106,7 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
         {"#if Nope == N { }", "main.rig:2:5: unknown identifier 'Nope'\n", "2:13", ""},
         {"#if N == 3 && Nope { }", "", "2:5", "main.rig:2:15: unknown identifier 'Nope'\n"},
         {"#if N == 3 && M == true { }", "", "2:5", "main.rig:2:17: mismatched types 'int' and 'bool' for '=='\n"},
-        {"#if N == 3 { }\n#if M { }", "", "2:5","main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n"},
+        {"#if N == 3 { }\n#if M { }", "", "2:5", "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n"},
         {"S :: struct { a: Nope; }\n#if N && size_of(S) == 1 { }", "main.rig:2:18: unknown type 'Nope'\n", "3:5", ""},
         // One said at a declaration's name is of no value in it.
         {"S :: struct { a: [N]u8; b: S; }\n#if size_of(S) == 1 { }",
