@@ -1838,6 +1838,9 @@ TEST(a_linked_program_that_outgrew_its_system) {
     CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, unreached));
     m.globals[0].size = 2000000000;
     CHECK(outgrown(&a, &m, TARGET_LINUX_X64, {}, false, unreached));
+    m.globals[0].is_removed = true;  // by the optimiser: it isn't in the program
+    CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, unreached));
+    m.globals[0].is_removed = false;
     CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, str("ld.lld: error: undefined symbol: gone")));
     CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, str("ld.lld: error: cannot open out of range/a.o: none")));
     array_free(&m.globals);
