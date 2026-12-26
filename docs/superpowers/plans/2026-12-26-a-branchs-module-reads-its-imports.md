@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- A program main accepts is accepted, and means the same.
+- A program main accepts is accepted, and means the same (Limits have the one known exception).
 - What main finds for a name, it finds as before: the new look comes last, for a condition in a file a branch read, where main has nothing.
 - No message is new, and none is reworded.
 - A program with no top-level `#if`, or with none in what a branch reads, gives the same output and takes the same time.
@@ -75,6 +75,7 @@
   - `#if C.GIVEN`, where one of `config`'s own `#if`s declares `GIVEN`, is `'GIVEN' isn't one of config's public names`. It was `'C' is imported by an #import in a top-level #if, ...`.
   - `#if N { }` and then `#if true { N :: true; }`, where `config` has `N :: 3;`, is two errors, `must be a bool, not 'int'` and `'N' is imported by an #import in a top-level #if, ...`. It was `'N' is declared in a top-level #if, ...` alone. Two such errors are among the limits of #441's plan.
 - **A name that a later branch hides may be told by its `#import` or `#load`**, where main says `is declared in a top-level #if`: it's said at the end now, when the branch is known. 4.9 has both.
+- **An import's name that is a built-in type's too, used as a value, is now the import's.** Where `config` has `u8 :: 3;`, main takes `#if u8 == u16` in a branch's module for the two built-in types and says nothing. Now `u8` there is `config`'s constant, or a named import `u8`, as when the module is imported outside every `#if`, so such a program may take the other branch or be refused. It's the one change known to what main accepts, and none of fact 6's programs met it.
 
 ## Review Focus
 
@@ -313,7 +314,7 @@ static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet
     s32 scope = check_scope_of(c, at.file);
     Check_Scope *in_file = &c->joined_files[at.file], *in_scope = &c->joined_scopes[scope];
     Ast **own = table_get(&in_file->names, name);
-    if (!own) own = table_get(&in_scope->names, name);
+    if (!own || is_guessed_entry(*own)) own = table_get(&in_scope->names, name);
     if (own && !is_guessed_entry(*own)) {
         if ((*own)->kind != AST_LOAD) return nullptr;
         Ast_Load *module = (Ast_Load *)*own;
