@@ -162,8 +162,11 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
   | `(a: A, b: A)`, `(a: C, b: X)` | f's |
   | `(a: A, b: A)`, `(a: Box($T))` | none |
   | `(a: Vec($T))`, `(a: Box($T))`, `(a: A, b: A)` | f's |
+  | `(a: Vec($T), b: A)`, `(a: C, b: X)`, `(a: A, b: A)` | none |
+  | `(a: A, b: A)`, `(a: C, b: X, c: A)` | none; the three operands are a second message |
+  | `(a: C, b: X)`, `(a: A, b: A)`, `(a: [2]A, b: A)` | none |
 
-  And after `(a: A, b: A)` and `(a: Box($T), b: A)`, `(a: []T(int), b: Box($T))` and `(a: []U(int), b: Box($U))` are said there, `'T' isn't generic` and `'U' isn't generic`, before `G`'s `#run`, which then doesn't run: the key leaves out a name the operator declares.
+  And after `(a: A, b: A)` and `(a: Box($T), b: A)`, `(a: []T(int), b: Box($T))` and `(a: []U(int), b: Box($U))` are said there, `'T' isn't generic` and `'U' isn't generic`, before `G`'s `#run`, which then doesn't run: the key leaves out a name the operator declares. And with `J :: #import "m";` and m's `Y`, `(a: J.Y, b: A)`, after `(a: A, b: A)` and `(a: Y, b: A)`, `is already declared at` the second: one not told is compared with those before it too.
 - [ ] **Step 2: the lists.** `operands_key(c, proc, checked, &key)`, `struct Same_Operands { key, first, last, next }` and `list_same_operands(c, declared, checked, &lists, &untold)`, which gives each declaration the index of its list's first and of the next in it. `check_operator_duplicates` returns at once with fewer than two declarations. If any declaration's `resolve` isn't `RESOLVE_DONE`, it lists them by name, compares within each list, and each untold one with all, the earlier of a pair first; the first of as many operands, generic or not alike, and any of more than two, is untold there, its names not looked up. `declares_parameter(c, proc, name)` says from the written types whether a generic declares `name`. Then it lists them by type, and the two passes that follow go over `for (j = lists[i].first; j < i; j = lists[j].next)`.
 - [ ] **Step 3: the symbols.** `Checker.operator_symbols`, a `Table<bool>` freed with the operators, replaces `operator_symbol_taken`. Its key is the scope's number, a space and the symbol; the symbol returned is the rest of the key.
 - [ ] **Step 4:** `bin/unit-tests operator` passes: 41 tests. **Commit.**

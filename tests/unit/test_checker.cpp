@@ -21549,7 +21549,9 @@ TEST(operators_compared_early_look_up_no_more) {
     // needs: a name of two imports is said there, in the instance the use
     // is in, or later with its own operator, in none. The first of as many
     // operands has its second looked up only beside one that may match its
-    // first; one after it always, and so has a generic one's struct.
+    // first; one after it always, and so has a generic one's struct. One of
+    // three operands, a mistake, is beside none, and a pair's earlier is
+    // looked up first.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "operators_compared_early");
     const char *module = "X :: struct { v: int; }\nBox :: struct (T: Type) { v: T; }\n";
@@ -21563,24 +21565,31 @@ TEST(operators_compared_early_look_up_no_more) {
     const char *vec = "operator - :: (a: Vec($T)) -> int { return 1; }\n";
     const char *x = "operator - :: (a: C, b: X) -> int { return 1; }\n";
     const char *box = "operator - :: (a: Box($T)) -> int { return 1; }\n";
+    const char *vec_a = "operator - :: (a: Vec($T), b: A) -> int { return 1; }\n";
+    const char *x_a = "operator - :: (a: C, b: X, c: A) -> int { return 1; }\n";
+    const char *array = "operator - :: (a: [2]A, b: A) -> int { return 1; }\n";
     struct {
-        const char *first, *second, *said;
+        const char *first, *second, *third, *said;
         s64 line, col;
         bool in_f;  // whether it's said in f's chain
     } cases[] = {
-        {x, own, "'X' is both", 9, 25, false},
-        {own, x, "'X' is both", 10, 25, true},
-        {own, box, "'Box' is both", 10, 19, false},
-        {vec, box, "'Box' is both", 10, 19, true},
+        {x, own, "", "'X' is both", 9, 25, false},
+        {own, x, "", "'X' is both", 10, 25, true},
+        {own, box, "", "'Box' is both", 10, 19, false},
+        {vec, box, own, "'Box' is both", 10, 19, true},
+        {vec_a, x, own, "'X' is both", 10, 25, false},
+        {own, x_a, "", "'X' is both", 10, 25, false},
+        {x, own, array, "'X' is both", 9, 25, false},
     };
     for (auto &k : cases) {
-        String text = string_printf(&a, "%s%s%s%s", start, k.first, k.second, k.first == vec ? own : "");
+        String text = string_printf(&a, "%s%s%s%s", start, k.first, k.second, k.third);
         String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
         CHECK(os_write_file(path, text));
         Diagnostics d = {};
         check(load_program(&a, &d, path, text), &a, &d);
-        CHECK_EQ(d.messages.count, 1);
-        if (d.messages.count == 1) {
+        s64 said = k.second == x_a ? 2 : 1;  // one of three operands has its own mistake said after
+        CHECK_EQ(d.messages.count, said);
+        if (d.messages.count == said) {
             Diagnostic *m = &d.messages[0];
             CHECK_EQ(m->pos.line, k.line);
             CHECK_EQ(m->pos.col, k.col);
