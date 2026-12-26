@@ -271,6 +271,9 @@ static bool same_position(Position a, Position b) {
 // operator further in, or of a constant whose value names it.
 static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
     Ast *condition = failed->condition;
+    Array<Decided_Name> &names = c->file->decided_names;
+    // Mostly none has changed, and then there's nothing to look for.
+    while (failed->noted < failed->noted_end && !names[failed->noted].changed) failed->noted++;
     for (s64 m = failed->said; m < failed->said_end; m++) {
         Diagnostic *said = &c->diag->messages[m];
         Position at = said->pos, start = at, end = said->end.line ? said->end : at;
@@ -279,7 +282,7 @@ static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
             end = condition->span_end;
         }
         for (s64 i = failed->noted; i < failed->noted_end; i++) {
-            Decided_Name *name = &c->file->decided_names[i];
+            Decided_Name *name = &names[i];
             if (!name->changed || !(same_position(name->at, at) || within(c, name->at, start, end))) continue;
             array_add(&c->withdrawn_messages, m);
             break;
