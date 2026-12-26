@@ -898,13 +898,17 @@ static bool within(Checker *c, Position at, Position start, Position end) {
 // Notes that a decider found `decl` for `name` at `at`, null for the
 // built-in type of that name, for check_decided_names to look up again.
 static void note_decided_name(Checker *c, String name, Position at, Ast *decl) {
-    array_add(&c->file->decided_names, {name, at, decl, c->condition_name, -1});
+    array_add(&c->file->decided_names, {name, at, decl, c->condition_name, -1, false});
 }
 
 // What `name` at `at` means, the imports having it (`found`, its first set):
 // that one; of two, neither, which is said, or the first when quiet.
 static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet, Imported_Name *found) {
     if (found->second && !quiet) {
+        // Said again at the end, in load order (check_decided_names).
+        if (c->deciding && !check_said_ambiguous(c, at)) {
+            array_add(&c->file->decided_names, {name, at, nullptr, at, c->diag->messages.count, true});
+        }
         say_ambiguous(c, name, at, found->first, found->second);
         return nullptr;
     }
@@ -6856,6 +6860,15 @@ static void check_decided_names(Checker *c) {
         const void *meant = read->decl ? (const void *)read->decl : type_from_name(read->name);
         s64 before = c->diag->messages.count;
         Ast *now = check_top_level_name(c, read->name, read->at);
+        if (read->ambiguous) {
+            // Said by a decider, in the order the files were read: it says
+            // what was said now, in load order (issue #444).
+            if (before < c->diag->messages.count) {
+                c->diag->messages[read->message].message = c->diag->messages[before].message;
+                array_add(&c->withdrawn_messages, before);
+            }
+            continue;
+        }
         if (now ? now == read->decl : !check_said_ambiguous(c, read->at)) continue;
         if (now) {
             if (read->decl && check_scope_of(c, now->pos.file) == check_scope_of(c, read->decl->pos.file)) continue;

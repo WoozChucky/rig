@@ -21174,6 +21174,30 @@ TEST(a_condition_and_a_named_import) {
     arena_free(&a);
 }
 
+TEST(a_condition_names_two_modules_in_load_order) {
+    // m comes first in load order, though n is read before any branch is
+    // taken (issue #444): a condition says so as a body does, once, and
+    // what else is wrong is still said.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_condition_names_two_modules");
+    write_scope_module(&a, dir, "m", "module.rig", "DEBUG :: true;\nN :: 3;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "DEBUG :: false;\n");
+    const char *both = "'DEBUG' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
+                       "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";";
+    CHECK_STR(check_scoped(&a, dir,
+                           "#if true { #import \"m\"; }\n#if DEBUG { }\n#import \"n\";\n#import \"m\";\n"
+                           "main :: () { x := DEBUG; y : int = \"a\"; }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:2:5: %s\nmain.rig:5:19: %s\nmain.rig:5:36: a value of type "
+                                                "'string' doesn't convert to 'int' implicitly\n", both, both)));
+    // Beside a name that changed.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#if true { #import \"m\"; N :: true; }\n#if N { }\n#if DEBUG { }\n#import \"n\";\n"
+                           "#import \"m\";\nmain :: () { }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:2:5: 'N' is declared in a top-level #if, so it can't decide "
+                                                "another top-level #if\nmain.rig:3:5: %s\n", both)));
+    arena_free(&a);
+}
+
 TEST(an_enum_over_a_named_imports_type) {
     // The name after `enum` is a name alone, so a named import's type goes
     // there through an alias of it, and the enum has that type's size.
