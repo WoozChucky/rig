@@ -20512,13 +20512,12 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
                            "main :: () { y: int = \"a\"; }\n"),
               "main.rig:4:23: a value of type 'string' doesn't convert to 'int' implicitly\n"
               "modules/twice/module.rig:2:1: 'Byte' is already declared at DIR/modules/twice/module.rig:1:12\n");
-    // What a condition said itself stays: X's own mistake, which it would
-    // only repeat, isn't said here.
+    // Another condition's error stays, said before.
     CHECK_STR(check_scoped(&a, dir,
-                           "#import \"m\";\nX :: 1 + \"a\";\n#if size_of(X) == 2 { one :: 1; }\n"
+                           "#import \"m\";\n#if nope { one :: 1; }\n"
                            "#if size_of(Byte) == 1 { Byte :: u16; }\nmain :: () { }\n"),
-              "main.rig:3:13: 'X' is not a type\n"
-              "main.rig:4:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
+              "main.rig:2:5: unknown identifier 'nope'\n"
+              "main.rig:3:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
     // So does the error of another name declared twice, which check() says
     // before it looks the names up again.
     CHECK_STR(check_scoped(&a, dir,
