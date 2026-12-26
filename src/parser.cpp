@@ -3665,6 +3665,9 @@ static bool ends_c_do(Parser *p, s64 i) {
 // switch's, or that of a header block_without_brace knows no block of: any
 // other's block is read.
 //
+// Declarations in column 1 pasted into a block of it that was read before it
+// failed (p->pasted) are no part of it: they're passed over.
+//
 // None of them ends it at `start`, so at least one token is skipped and
 // the body always moves on. The file a #load or an #import skipped names
 // isn't loaded, so the program lacks it (p->lost_a_file), as after the top
@@ -3685,8 +3688,11 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
     s64 outer = 0;          // the braces it opened before `failed`
     bool else_arm = false;  // an else came after a branch, and its block's '{' not yet
     s64 else_brace = -1;    // that '{', when that header goes on over lines (wrapped_header_brace)
+    s64 pasted = p->pasted.count;  // the next of what was pasted into its blocks (p->pasted)
+    while (!p->reading_pasted && pasted > 0 && p->pasted[pasted - 1].from > start) pasted--;
     s64 i = start;
     for (;; i++) {
+        if (pasted < p->pasted.count && i == p->pasted[pasted].from) i = p->pasted[pasted++].end;
         Token *t = &p->tokens[i];
         if (missing && i == failed) open = {1, 0, 0, 0};  // the '{' it lacks
         if (i == failed) outer = open.braces;
@@ -3749,6 +3755,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
             }
         }
         count_open_token(p, &open, i);
+        note_lost_load(p, t);
         if (t->kind == TOKEN_LBRACE) opened = true;
         if (t->kind == TOKEN_SEMICOLON && i >= failed && !branches &&
             (open.braces <= 0 || ends_in_literal(p, i, first, &open)) &&
@@ -3757,7 +3764,6 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
             break;
         }
     }
-    for (s64 k = start; k < i; k++) note_lost_load(p, &p->tokens[k]);
     return i;
 }
 
@@ -6583,7 +6589,9 @@ static bool pasted_in_body(Parser *p) {
 // to come are too few for it, the anonymous members open in it and the #ifs'
 // branches around it (closes_to_come), or closed_from finds none after what
 // was pasted there (after_pasted), which ends at *pasted_end, with what
-// follows on its last line, a global too; or in a type itself pasted. -1 too
+// follows on its last line, a global too; or in a type itself pasted. When
+// it isn't known where that ends, only the first is taken as pasted, and read
+// to its end wherever that is, as the rest of the type isn't read. -1 too
 // when a declaration that isn't a field or a member is between them, indented
 // or on that line: IDENT '::', but for an enum's member with its value, an
 // operator's, or an #if, which may hold some. Passed over, its errors would be
@@ -6596,6 +6604,7 @@ static s64 closed_type_end(Parser *p, s64 start, s64 *pasted_end) {
     }
     if (p->reading_pasted || closes_to_come(p) < p->branches + open) return -1;
     s64 after = after_pasted(p, p->next);
+    if (after < 0) after = p->next + 1;  // the first alone
     s64 end = after > p->next ? closed_from(p, start, after, open) : -1;
     Token_Kind type = p->tokens[start + 2].kind;  // after IDENT '::'; the type's '{' at least is before the next token
     bool values = type == TOKEN_ENUM || type == TOKEN_ENUM_FLAGS;
@@ -6640,31 +6649,14 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             p->resumed_at = p->next;
             read_top_level_declaration(p, into);
         }
+        // One broken itself may run on past that '}'.
+        if (p->next > next) next = p->next;
     }
     p->next = next;
     p->pasted.count = held;
     p->reading_pasted = false;
 }
 
-// One top-level declaration, at the top level of a file (parse_into) or of
-// a top-level #if's branch (parse_top_level_block), and the recovery when
-// it fails, the same in both: what it yields is appended to `into`, in
-// source order. That is the declaration; or, after an error, its broken
-// entry, the parser having skipped to the next declaration; or nothing,
-// when only stray tokens came before a declaration later on the line, read
-// next; or, when those tokens began a global that failed, the global's
-// broken entry, or, when they were only names (only_names_before), one for
-// each, the declaration later on the line read next. A broken entry of one
-// written as in C (after_words) is followed by one for each of its other
-// words, and a typedef's by one for the name before its ';' (keep_names).
-//
-// What it yields takes the visibility the file's last #scope_ directive set
-// (take_visibility). A #scope_ directive itself (spec 2.14) yields nothing:
-// it sets the visibility of what comes after it in the file, and takes no
-// ';'. In a top-level #if's branch it's refused for now, "#scope_file can't
-// be in an #if's branch, for now", at it, and sets nothing: the branches'
-// declarations take the visibility in force before the #if, since a branch
-// that set its own would need the loader's decision to know where it holds.
 static void take_visibility(Parser *p, Ast *decl);
 
 // Appends a broken entry for each name among the tokens from `from` to before
@@ -6686,6 +6678,25 @@ static void keep_names(Parser *p, s64 from, s64 to, Array<Ast *> *into) {
     }
 }
 
+// One top-level declaration, at the top level of a file (parse_into) or of
+// a top-level #if's branch (parse_top_level_block), and the recovery when
+// it fails, the same in both: what it yields is appended to `into`, in
+// source order. That is the declaration; or, after an error, its broken
+// entry, the parser having skipped to the next declaration; or nothing,
+// when only stray tokens came before a declaration later on the line, read
+// next; or, when those tokens began a global that failed, the global's
+// broken entry, or, when they were only names (only_names_before), one for
+// each, the declaration later on the line read next. A broken entry of one
+// written as in C (after_words) is followed by one for each of its other
+// words, and a typedef's by one for the name before its ';' (keep_names).
+//
+// What it yields takes the visibility the file's last #scope_ directive set
+// (take_visibility). A #scope_ directive itself (spec 2.14) yields nothing:
+// it sets the visibility of what comes after it in the file, and takes no
+// ';'. In a top-level #if's branch it's refused for now, "#scope_file can't
+// be in an #if's branch, for now", at it, and sets nothing: the branches'
+// declarations take the visibility in force before the #if, since a branch
+// that set its own would need the loader's decision to know where it holds.
 static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
     p->unclosed = 0;
     Token *t = peek(p);

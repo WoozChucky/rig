@@ -5275,11 +5275,11 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
 // its mistake was said where it's declared); and a union's literal names its
 // member (spec 3.19): one in order is "a union's literal names its one member,
 // as in Value.{f = 1.5}", at the literal, whose values then go nowhere. By
-// name, as place_named_values puts them. The
-// fields not given are zeroed (lowering): Value.{} is a union's zero. After
-// any of these, a value with no field to go to is still checked for its own
-// mistakes (check_stray_value). A late field's type is made before its
-// value meets it, if it isn't yet (check_late_field).
+// name, as place_named_values puts them. The fields not given are zeroed
+// (lowering): Value.{} is a union's zero. After any of these, a value with no
+// field to go to is still checked for its own mistakes (check_stray_value). A
+// late field's type is made before its value meets it, if it isn't yet
+// (check_late_field).
 //
 // A tagged union's literal (spec 3.20) gives exactly one member, by name,
 // which it holds: Shape.{circle = c}. In order, and with no value at all,

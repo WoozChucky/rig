@@ -7915,48 +7915,59 @@ TEST(a_declaration_in_column_1_inside_a_body) {
     CHECK_STR(errors, "4:1: expected '}', found identifier 'h'\n");
     CHECK_STR(dump, "(proc f (params) (block (call g)))\n(proc h (params) (block))\n"
                     "(proc m (params) (block (call k)))\n");
-    // When the statement it was pasted into then fails, the recovery goes back
-    // to the pasted declaration, and the top level goes on there, once.
+    // When the statement it was pasted into then fails, the recovery passes
+    // over it, and the body goes on after that statement. What was pasted next
+    // to it is kept too.
     dump = parse_src(&a,
                      "f :: () {\n    if n == {\n    case 1;\n        k();\ng :: () { }\n        k();\n    } else { }\n"
                      "    k();\n}\nm :: () { }\n",
                      &errors);
     CHECK_STR(errors, "5:1: expected '}', found identifier 'g'\n"
-                      "7:7: a switch takes no else; its 'case;' runs when no case does\n"
-                      "6:10: expected '::', found '('\n");
-    CHECK_STR(dump, "(proc f (params) (block (error)))\n(proc g (params) (block))\n(broken)\n(proc m (params) (block))\n");
+                      "7:7: a switch takes no else; its 'case;' runs when no case does\n");
+    CHECK_STR(dump, "(proc f (params) (block (error) (call k)))\n(proc g (params) (block))\n(proc m (params) (block))\n");
     dump = parse_src(&a, "f :: () {\n    if n == {\n    case 1;\n        k();\ng :: () { }\n        #through;\n"
                          "        k();\n    }\n}\nm :: () { }\n",
                      &errors);
-    CHECK_STR(errors, "5:1: expected '}', found identifier 'g'\n6:9: #through must be its case's last statement\n"
-                      "6:9: expected identifier, found directive\n");
-    CHECK_STR(dump, "(proc f (params) (block (error)))\n(proc g (params) (block))\n(broken)\n(proc m (params) (block))\n");
-    dump = parse_src(&a, "f :: () {\n    #if A {\n        k();\ng :: () { }\n        k();\n    } else foo { }\n}\n"
-                         "m :: () { }\n",
+    CHECK_STR(errors, "5:1: expected '}', found identifier 'g'\n6:9: #through must be its case's last statement\n");
+    CHECK_STR(dump, "(proc f (params) (block (error)))\n(proc g (params) (block))\n(proc m (params) (block))\n");
+    dump = parse_src(&a, "f :: () {\n    #if A {\n        k();\nN :: 4;\ng :: () { }\n        k();\nh :: () { }\n"
+                         "        k();\n    } else foo { }\n    k();\n}\nm :: () { }\n",
                      &errors);
-    CHECK_STR(errors, "4:1: expected '}', found identifier 'g'\n6:12: expected '{', found identifier 'foo'\n"
-                      "5:10: expected '::', found '('\n");
-    CHECK_STR(dump, "(proc f (params) (block (error (might_declare))))\n(proc g (params) (block))\n(broken)\n"
-                    "(proc m (params) (block))\n");
-    // And not at them again, though the '}' of a block in it is where its own
-    // would be.
-    dump = parse_src(&a, "f :: () {\n    if n == {\n    case 1;\n        k();\ng :: () { }\n        #through;\n"
-                         "        k();\n}\n}\nm :: () { }\n",
+    CHECK_STR(errors, "4:1: expected '}', found identifier 'N'\n6:10: expected '::', found '('\n"
+                      "8:10: expected '::', found '('\n");
+    dump = parse_src(&a, "f :: () {\n    #if A {\n        k();\nN :: 4;\ng :: () { }\n        k();\n    } else foo { }\n"
+                         "    k();\n}\nm :: () { }\n",
                      &errors);
-    CHECK_STR(errors, "5:1: expected '}', found identifier 'g'\n6:9: #through must be its case's last statement\n"
-                      "6:9: expected identifier, found directive\n");
-    CHECK_STR(dump, "(proc f (params) (block (error)))\n(proc g (params) (block))\n(broken)\n(proc m (params) (block))\n");
+    CHECK_STR(errors, "4:1: expected '}', found identifier 'N'\n7:12: expected '{', found identifier 'foo'\n");
+    CHECK_STR(dump, "(proc f (params) (block (error (might_declare)) (call k)))\n(const N (int 4))\n"
+                    "(proc g (params) (block))\n(proc m (params) (block))\n");
+    // A #load there is read, so the program lacks no file.
+    CHECK_STR(check_source(&a,
+                           "main :: () {\n    if true {\n#load \"x.rig\";\nh :: () { }\n    } else 5;\n    nope();\n}\n"),
+              "3:1: expected '}', found directive\n5:12: expected '{', found integer literal\n"
+              "6:5: unknown identifier 'nope'\n");
+    // But when it goes back to a line before it, and the body comes to it
+    // again, that ends there, and the top level goes on at it, once.
+    dump = parse_src(&a,
+                     "f :: () {\n    if a {\n        k();\n    }\n    else\n    if b {\n        k();\nN :: 4;\ng :: () { }\n"
+                     "        k();\n    } else 5;\n    k();\n}\nm :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, "8:1: expected '}', found identifier 'N'\n11:12: expected '{', found integer literal\n"
+                      "10:10: expected '::', found '('\n");
+    CHECK_STR(dump, "(proc f (params) (block (error) (if (name b) (block (call k)))))\n(const N (int 4))\n"
+                    "(proc g (params) (block))\n(broken)\n(proc m (params) (block))\n");
     // Those of a later body or type are then its own again.
     dump = parse_src(&a,
-                     "f :: () {\n    #if A {\n        k();\ng :: () { }\n        k();\n    } else foo { }\n}\n"
+                     "f :: () {\n    if a {\n        k();\n    }\n    else\n    if b {\n        k();\ng :: () { }\n"
+                     "        k();\n    } else 5;\n}\n"
                      "f2 :: () {\n    k();\nh :: () { }\n    k();\n}\n"
                      "S :: struct {\n    a: int;\ni :: () { }\n    b: int;\n}\n",
                      &errors);
-    CHECK_STR(errors, "4:1: expected '}', found identifier 'g'\n6:12: expected '{', found identifier 'foo'\n"
-                      "5:10: expected '::', found '('\n10:1: expected '}', found identifier 'h'\n"
-                      "15:1: expected '}', found identifier 'i'\n");
-    CHECK_STR(dump, "(proc f (params) (block (error (might_declare))))\n(proc g (params) (block))\n(broken)\n"
-                    "(proc f2 (params) (block (call k) (call k)))\n(proc h (params) (block))\n(broken S)\n"
+    CHECK_STR(errors, "8:1: expected '}', found identifier 'g'\n10:12: expected '{', found integer literal\n"
+                      "9:10: expected '::', found '('\n14:1: expected '}', found identifier 'h'\n"
+                      "19:1: expected '}', found identifier 'i'\n");
+    CHECK_STR(dump, "(proc f (params) (block (error) (if (name b) (block (call k)))))\n(proc g (params) (block))\n"
+                    "(broken)\n(proc f2 (params) (block (call k) (call k)))\n(proc h (params) (block))\n(broken S)\n"
                     "(proc i (params) (block))\n");
     // When a pasted one's own body ends at the next, that is read next, with
     // nothing declared after them too.
@@ -8234,6 +8245,17 @@ TEST(a_declaration_in_column_1_inside_a_type) {
               "(proc h (params) (block))\n");
     parse_src(&a, "S :: struct {\n    a: int;\nf :: () {\ng();\n}\n    b: int;\n}\n", &errors);
     CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n7:1: expected identifier, found '}'\n");
+    // One whose end isn't known, its '}' indented or a ')' missing in it, is read
+    // alone, and the rest of the type passed over; after two, the type ends.
+    dump = parse_src(&a, "S :: struct {\n    a: int;\nT :: struct\n    {\n    n: int;\n    }\n    b: int;\n}\nk :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'T'\n");
+    CHECK_STR(dump, "(broken S)\n(struct T (n int))\n(proc k (params) (block))\n");
+    dump = parse_src(&a, "S :: struct {\n    a: int;\nf :: () {\n    g(;\n}\n    b: int;\n}\nk :: () { }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n4:7: expected an expression, found ';'\n");
+    CHECK_STR(dump, "(broken S)\n(proc f (params) (block (error)))\n(proc k (params) (block))\n");
+    parse_src(&a, "S :: struct {\nT :: struct {\n    n: int; }\nf :: () { }\n    b: int;\n}\n", &errors);
+    CHECK_STR(errors, "2:1: expected '}', found identifier 'T'\n6:1: expected identifier, found '}'\n");
     // One that is broken itself may run on past the type's '}': the parser
     // doesn't go back to it.
     dump = parse_src(&a, "S :: struct {\n    a: int;\nh :: () -> (\n    b: int;\n}\n+ 2;\nk :: () { }\n", &errors);

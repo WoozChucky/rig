@@ -622,12 +622,12 @@
 // broken entry (Ast_Proc.is_broken; the name only where the tokens still look
 // like a declaration of it, as in `greet () {`, `greet := () {`, `counter :
 // int = 1 2;`, C's `counter int = 0;` or `struct Box {`, or `Box x ::
-// struct {`), skips to the next declaration (one written as in C, or an
-// identifier at the start of a line, followed by '::',
-// outside the braces of the body it gave up in, or a procedure's, `name ::
-// (`, in column 1; a global variable's name in column 1, followed by ':' or
-// ':=', outside any braces or parameter list; or a #load, a #run, an #if or
-// a #scope_ directive starting a line outside any braces) and goes on.
+// struct {`), skips to the next declaration (an identifier at the start of a
+// line, followed by '::', outside the braces of the body it gave up in, or a
+// procedure's, `name :: (`, in column 1; a global variable's name in column
+// 1, followed by ':' or ':=', or a declaration written as in C there, outside
+// any braces or parameter list; or a #load, a #run, an #if or a #scope_
+// directive starting a line outside any braces) and goes on.
 // Stray tokens in front of a declaration's name (`*greet :: () {}`) are
 // reported and skipped, and the declaration after them is parsed whole; so
 // is a declaration later on the line of a global that failed (`counter :
@@ -645,9 +645,10 @@
 // too, and at any #run or #if in column 1 (an #if whose struct has its '}'
 // after it is among the fields instead); with its '}' after the declarations
 // pasted there all the same, and no other between them, the rest of the
-// struct is passed over after them. A body with its '}' after them, and no
-// other line in column 1 before it, goes on after them, and they're read at
-// the top level after it. A body never closed is taken to end
+// struct is passed over after them. A constant, or a global with a value, in
+// column 1 after its indented fields ends it so too. A body with its '}' after
+// them, and no other line in column 1 before it, goes on after them, and
+// they're read at the top level after it. A body never closed is taken to end
 // before the column-1 declarations (IDENT ':', ':=' or '::', a #load, a #run
 // or an #if) right before that point, at its own level: "expected '}'" is
 // reported at the first of them, and the top level resumes there, so they're
@@ -712,15 +713,15 @@
 // in a for's header, and the names before a value, a cast or an array's
 // type a ':=' or ':' was forgotten before (`i 0;`), each word of one written
 // as in C (`count int = 5;`, `const int n = 5;`), or the names of a list one
-// is missing from (Ast_Error.declares); one starting with
-// #if, a header whose keyword, an #if maybe, is missing (`OS == .WINDOWS
-// {`, but not a for's, `0..n {`, a switch's or a push_context's), or one
-// whose declaration's name is (`:= 5;`, `a, , c := f();`), might have
-// declared any (Ast_Error.might_declare). Each name is a guess,
-// which gives way to a declaration of it in its block, before or after it,
-// silently; one in Ast_Error.declares, of a statement not written as a
-// declaration, to one visible there already too (`square 3;` hides no
-// procedure square). A switch's case whose value or ';' fails is skipped
+// is missing from (Ast_Error.declares); one starting with #if, a header
+// whose keyword, an #if maybe, is missing (`OS == .WINDOWS {`, but not a
+// for's, `0..n {`, a switch's or a push_context's), or one whose
+// declaration's name is (`:= 5;`, `a, , c := f();`), might have declared any
+// (Ast_Error.might_declare). Each name is a guess, which gives way to a
+// declaration of it in its block, before or after it, silently; one in
+// Ast_Error.declares, of a statement not written as a declaration, to one
+// visible there already too (`square 3;` hides no procedure square). A
+// switch's case whose value or ';' fails is skipped
 // the same way, from its value (but not at all when the value's first token
 // is one the case ends at, the switch's '}', a case, a #through, the end of
 // the file or a declaration only the top level has in column 1, or begins a
