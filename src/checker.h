@@ -922,10 +922,13 @@
 //   #load in ..."), and one two imports have what any use of it is,
 //   "'Byte' is both m's (at ...) and n's (at ...); ...", at the first use a
 //   condition reached. So is a built-in type's name, u8 in u8 == T, when a
-//   branch gives the file a constant, a procedure, a variable or a named
-//   import of that name (issue #449). After that check() says nothing more (a
-//   top-level name declared twice, say, was said before), and it runs no
-//   code: the branches were picked on another meaning.
+//   branch gives the file a constant, a procedure, a variable, a library or
+//   a named import of that name (issue #449; "is imported by an #import in
+//   ..." when a branch's #import shows it). After that check() says nothing
+//   more (a top-level name declared twice, say, was said before), and it
+//   runs no code: the branches were picked on another meaning. What a
+//   condition said of such a name's old value, `#if N` of an import's int,
+//   is taken back (issue #445), so a mistake as plain as that is one error.
 //
 // Type information and Any (issue #153, spec 3.16, 5.19).
 // - type_info(T) is the address of T's description, a *Type_Info: Preload

@@ -1348,7 +1348,6 @@ struct Decided_Name {
     String name;
     Position at;
     Ast *decl;
-    Position used;  // the name in the condition itself that reached this one: `at`, when it's written there
     s64 ambiguous;  // for a name two imports have, which message, an index of Diagnostics.messages, says so,
                     // in the order the files were read; -1 for any other
     bool changed;   // it means something else now (check_decided_names)

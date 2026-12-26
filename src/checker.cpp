@@ -895,10 +895,14 @@ static bool within(Checker *c, Position at, Position start, Position end) {
     return at.file == start.file && !ast_before(c->file, at, start) && ast_before(c->file, at, end);
 }
 
+static bool same_position(Position a, Position b) {
+    return a.file == b.file && a.line == b.line && a.col == b.col;
+}
+
 // Notes that a decider found `decl` for `name` at `at`, null for the
 // built-in type of that name, for check_decided_names to look up again.
 static void note_decided_name(Checker *c, String name, Position at, Ast *decl) {
-    array_add(&c->file->decided_names, {name, at, decl, c->condition_name, -1, false});
+    array_add(&c->file->decided_names, {name, at, decl, -1, false});
 }
 
 // What `name` at `at` means, the imports having it (`found`, its first set):
@@ -907,7 +911,7 @@ static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet
     if (found->second && !quiet) {
         // Said again at the end, in load order (check_decided_names).
         if (c->deciding && !check_said_ambiguous(c, at)) {
-            array_add(&c->file->decided_names, {name, at, nullptr, c->condition_name, c->diag->messages.count, false});
+            array_add(&c->file->decided_names, {name, at, nullptr, c->diag->messages.count, false});
         }
         say_ambiguous(c, name, at, found->first, found->second);
         return nullptr;
@@ -923,7 +927,6 @@ static Ast *the_import_that_has(Checker *c, String name, Position at, bool quiet
 static Ast *name_since_the_base(Checker *c, String name, Position at, bool quiet);
 
 Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
-    if (c->condition && within(c, at, c->condition->start, c->condition->span_end)) c->condition_name = at;
     // The predeclared names, which no scope can take.
     Ast **found = table_get(&c->predeclared, name);
     if (found) return *found;
@@ -3286,60 +3289,28 @@ static bool check_if_condition(Checker *c, Ast *condition) {
     return true;
 }
 
-// The node at a position (Ast.pos), looked for in a tree, in the nodes whose
-// range holds it. No declaration, which is at its name: what's said there,
-// "'S' contains itself", is of no value written in it.
-struct Node_At {
-    Checker *c;
-    Position at;
-    Ast *found;
-};
-
-static void find_node_at(Ast *node, void *data) {
-    Node_At *place = (Node_At *)data;
-    if (!within(place->c, place->at, node->start, node->span_end)) return;
-    Position at = node->pos;
-    Ast_Kind k = node->kind;
-    bool declares = k == AST_PROC || k == AST_PARAM || k == AST_VAR || k == AST_CONST || k == AST_STRUCT ||
-                    k == AST_FIELD || k == AST_ENUM;
-    if (!declares && at.line == place->at.line && at.col == place->at.col) place->found = node;
-    ast_each_child(node, find_node_at, data);
-}
-
-// Withdraws the errors of a condition, `failed`, that are said of a value a
-// name that means something else now is part of (Decided_Name.changed).
-// Any other error of the condition is another mistake's. The error's value
-// is its range (Diagnostic.end), or, for one at an operator, a call's '(' or
-// a member's name, the range of the node there, in the condition or in the
-// declaration it reached; a name read through a constant or a type counts
-// where the condition names that too (Decided_Name.used). A constant or a
-// type worked out before, by an earlier condition or earlier in this one,
-// isn't looked into again, so nothing ties a later error of it to the name,
-// and that error stays. Done only once a name changed: looking for the
-// nodes of thousands of errors takes long.
+// Withdraws the errors of a condition, `failed`, that are said of a name
+// that means something else now (Decided_Name.changed): one said at the
+// name, one said of a value it's written in (its range, Diagnostic.end),
+// and one said at the condition's own operator, the `==` of N == true, when
+// the name is anywhere in the condition. The others stay: another
+// mistake's, and those that nothing so plain ties to the name, said at an
+// operator further in, or of a constant whose value names it.
 static void withdraw_failed_condition(Checker *c, Failed_Condition *failed) {
-    Array<Decided_Name> *names = &c->file->decided_names;
-    Array<Ast *> *globals = &c->file->globals;
-    Array<Ast_Proc *> *procs = &c->file->procs;
-    s64 first = failed->noted;
-    while (first < failed->noted_end && !(*names)[first].changed) first++;
-    for (s64 m = failed->said; m < failed->said_end && first < failed->noted_end; m++) {
-        Position start = c->diag->messages[m].pos, end = c->diag->messages[m].end;
-        if (end.line == 0) {
-            Node_At place = {c, start, nullptr};
-            find_node_at(failed->condition, &place);
-            for (s64 i = 0; i < globals->count && !place.found; i++) find_node_at((*globals)[i], &place);
-            for (s64 i = 0; i < procs->count && !place.found; i++) find_node_at((*procs)[i], &place);
-            if (!place.found) continue;
-            start = place.found->start;
-            end = place.found->span_end;
+    Ast *condition = failed->condition;
+    for (s64 m = failed->said; m < failed->said_end; m++) {
+        Diagnostic *said = &c->diag->messages[m];
+        Position at = said->pos, start = at, end = said->end.line ? said->end : at;
+        if (!said->end.line && same_position(at, condition->pos)) {
+            start = condition->start;
+            end = condition->span_end;
         }
-        bool part = false;
-        for (s64 i = first; i < failed->noted_end && !part; i++) {
-            Decided_Name *name = &(*names)[i];
-            part = name->changed && (within(c, name->at, start, end) || within(c, name->used, start, end));
+        for (s64 i = failed->noted; i < failed->noted_end; i++) {
+            Decided_Name *name = &c->file->decided_names[i];
+            if (!name->changed || !(same_position(name->at, at) || within(c, name->at, start, end))) continue;
+            array_add(&c->withdrawn_messages, m);
+            break;
         }
-        if (part) array_add(&c->withdrawn_messages, m);
     }
 }
 
@@ -3360,7 +3331,6 @@ static void decide_if(Checker *c, Ast_If_Directive *first) {
         Ast_If_Directive *arm = (Ast_If_Directive *)part;
         first->checked++;
         s64 noted = c->file->decided_names.count, said = c->diag->messages.count;
-        if (c->deciding) c->condition = arm->condition;
         bool worked_out = check_if_condition(c, arm->condition);
         if (c->deciding && c->diag->messages.count > said) {
             array_add(&c->file->failed_conditions, {arm->condition, noted, c->file->decided_names.count, said,
@@ -6861,12 +6831,12 @@ bool check_in_a_branch(Checker *c, String name, Position at, s32 module) {
 // The branches taken were picked on a meaning the name doesn't have, so
 // this isn't the program that was written, and nothing found wrong in it
 // from here on is said (Checker.kept_messages), nor any of its code run. Nor
-// is what a condition said of a value the name is part of, "the condition of
-// '#if' must be a bool, not 'int'" of an import's int (issue #445;
-// withdraw_failed_condition has the limit). A name whose new declaration is
-// in the import's own scope, or that now has none, was declared twice there,
-// and a broken one had a syntax error: said already, both. An alias can't be
-// called u8, which check_const_value says.
+// is what a condition said of the name's old value, "the condition of '#if'
+// must be a bool, not 'int'" of an import's int (issue #445;
+// withdraw_failed_condition says which errors those are). A name whose new
+// declaration is in the import's own scope, or that now has none, was
+// declared twice there, and a broken one had a syntax error: said already,
+// both. An alias can't be called u8, which check_const_value says.
 static void check_decided_names(Checker *c) {
     Array<Decided_Name> *names = &c->file->decided_names;
     // What something was said of: the declarations, by their addresses, and
@@ -6990,9 +6960,9 @@ static Ast_Const *follow_alias(Checker *c, Ast_Const *k, Ast_Const **alias) {
 // Checker.kept_messages on, whatever it says, is withdrawn before them, so
 // no note goes because of one, when a name that decided a top-level #if
 // means something else now: the program they're about isn't the one written
-// (check_decided_names). After the notes go Checker.withdrawn_messages, the
-// conditions' errors about such a name among them. Frees the list. Returns
-// how many of the messages it withdrew were said before check() began, index
+// (check_decided_names). So are Checker.withdrawn_messages, the conditions'
+// errors about such a name among them. Frees the list. Returns how many of
+// the messages it withdrew were said before check() began, index
 // < said_before: a decider's, which check()'s return leaves out.
 static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     Ast_File *file = c->file;
@@ -7010,6 +6980,13 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
     for (s64 m = 0; m < d->messages.count; m++) {
         array_add(&note_of, nullptr);
         array_add(&withdraw, false);
+    }
+    // What a condition said of a name that means something else now, and an
+    // ambiguity's second message. Before the notes, so an alias keeps the
+    // first of those left. Those from kept_messages on are gone already.
+    for (s64 i = 0; i < c->withdrawn_messages.count; i++) {
+        s64 m = c->withdrawn_messages[i];
+        if (m < d->messages.count) withdraw[m] = true;
     }
     for (s64 i = 0; i < notes->count; i++) note_of[(*notes)[i].message] = (*notes)[i].constant;
     // Each constant's answer, by its address and the chain of the instance
@@ -7052,13 +7029,6 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
         bool sooner = diag_comes_before(d, d->messages[message].pos, d->messages[*kept].pos);
         withdraw[sooner ? *kept : message] = true;
         if (sooner) *kept = message;
-    }
-    // What a condition said of a name that means something else now, and an
-    // ambiguity's second message; after the notes, so one that repeats such
-    // a note goes with it. Those from kept_messages on are gone already.
-    for (s64 i = 0; i < c->withdrawn_messages.count; i++) {
-        s64 m = c->withdrawn_messages[i];
-        if (m < d->messages.count) withdraw[m] = true;
     }
     s64 withdrawn_before = 0;
     for (s64 m = 0; m < said_before; m++) {

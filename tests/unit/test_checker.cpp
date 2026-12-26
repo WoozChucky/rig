@@ -21065,10 +21065,11 @@ TEST(a_built_in_types_name_a_condition_read_keeps_its_meaning) {
 TEST(a_condition_says_one_error_of_a_name_that_changed) {
     // A condition that failed for what an import's name meant, N an int, is
     // told only that a branch declares the name (issue #445), or brings a
-    // second module that has it: whatever error the int gave, and through a
-    // constant or a type not worked out before. An error of a value the name
-    // is no part of stays, and so does one of the import's N where it's the
-    // module's own import that shows it.
+    // second module that has it, when the error is at the name, about a
+    // value it's written in, or at the condition's own operator. Any other
+    // stays: one further in, one of a constant that has the name's value,
+    // another mistake's, and one of the import's N where it's the module's
+    // own import that shows it.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "a_condition_of_a_name_that_changed");
     write_scope_module(&a, dir, "m", "module.rig", "N :: 3;\nM :: 4;\nText :: \"t\";\n");
@@ -21090,37 +21091,26 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
         {"#if N.x { }", "", "2:5", ""},
         {"#if N[0] { }", "", "2:5", ""},
         {"#if size_of(N) == 1 { }", "", "2:13", ""},
+        {"S :: struct { a: N; }\n#if size_of(S) == 1 { }", "", "2:18", ""},
+        {"S :: struct { a: [N == 3]u8; }\n#if size_of(S) == 1 { }", "", "2:19", ""},
         // Worked out all the same: the array's count is known.
         {"#if string.[N].count == 2 { }", "", "2:13", ""},
         {"#if M == 3 { } else #if N { }", "", "2:25", ""},
         {"#if N { }\n#if !N { }\n#if N == true { }", "", "2:5", ""},
-        {"K :: N;\n#if K { }", "", "2:6", ""},
-        {"K :: N == \"a\";\n#if !K { }", "", "2:6", ""},
-        {"f :: (a: [N + \"a\"]u8) { }\n#if f == null { }", "", "2:11", ""},
+        // At an operator further in, and of a constant.
+        {"#if OS == OS && N == true { }", "", "2:17", "main.rig:2:19: mismatched types 'int' and 'bool' for '=='\n"},
+        {"K :: N;\n#if K { }", "", "2:6", "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n"},
+        {"K :: N == \"a\";\n#if !K { }", "", "2:6", "main.rig:2:8: mismatched types 'int' and 'string' for '=='\n"},
         // Each "'T' is not a type", of which a program keeps the first.
-        {"T :: N;\n#if size_of(T) == 1 { }\n#if size_of(T) == 2 { }", "", "2:6", ""},
-        {"T :: N;\n#if size_of(T) == 1 { }\n#if size_of(S) == 1 { }\nS :: struct { a: T; }", "", "2:6", ""},
-        // One error in each of two instances.
-        {"Box :: struct (T: Type) { a: [N + \"a\"]T; }\n#if size_of(Box(u8)) == size_of(Box(u16)) { }", "", "2:31", ""},
+        {"T :: N;\n#if size_of(T) == 1 { }\n#if size_of(T) == 2 { }", "", "2:6", "main.rig:3:13: 'T' is not a type\n"},
         // Another mistake.
         {"#if Nope == N { }", "main.rig:2:5: unknown identifier 'Nope'\n", "2:13", ""},
         {"#if N == 3 && Nope { }", "", "2:5", "main.rig:2:15: unknown identifier 'Nope'\n"},
         {"#if N == 3 && M == true { }", "", "2:5", "main.rig:2:17: mismatched types 'int' and 'bool' for '=='\n"},
         {"#if N == 3 { }\n#if M { }", "", "2:5", "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n"},
         {"S :: struct { a: Nope; }\n#if N && size_of(S) == 1 { }", "main.rig:2:18: unknown type 'Nope'\n", "3:5", ""},
-        // One said at a declaration's name is of no value in it.
         {"S :: struct { a: [N]u8; b: S; }\n#if size_of(S) == 1 { }",
          "main.rig:2:1: 'S' contains itself; it can hold a pointer to itself, *S\n", "2:19", ""},
-        {"S :: struct { k: *[C + N]S; }\nC :: cast(int) (S.{}.k == null);\n#if S.{}.k == null { }",
-         "main.rig:2:15: 'k' is defined in terms of itself\n", "2:24", ""},
-        {"K :: K + N;\n#if K == 3 { }", "main.rig:2:1: 'K' is defined in terms of itself\n", "2:10", ""},
-        {"E :: enum { A :: N + cast(int) E.B; B; }\n#if E.A == .B { }",
-         "main.rig:2:1: 'E' is defined in terms of itself\n", "2:18", ""},
-        {"v := v + N;\n#if v == 1 { }", "main.rig:2:1: 'v' is defined in terms of itself\n", "2:10", ""},
-        {"f :: (a: [f(3) + N]u8) -> int { return 1; }\n#if f(1) == 1 { }",
-         "main.rig:2:1: 'f' is defined in terms of itself\n", "2:18", ""},
-        {"g :: (a: int = 3, b: [N]u8) { }\n#if g == null { }",
-         "main.rig:2:19: 'b' needs a default value, since a parameter before it has one\n", "2:23", ""},
         {"#import \"own\";\n#if N { }", "", "3:5",
          "modules/own/module.rig:2:5: the condition of '#if' must be a bool, not 'int'\n"},
     };
@@ -21152,6 +21142,16 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
               "main.rig:2:5: 'u8' is declared in a top-level #if, so it can't decide another top-level #if\n");
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#if true { N :: 3 4; }\n#if N { }\nmain :: () { }\n"),
               "main.rig:2:19: expected ';', found integer literal\n");
+    // The import's N is an alias that names a constant, a mistake a program is
+    // told once, at its first use: the module's own, as main.rig's is of a
+    // name that changed.
+    write_scope_module(&a, dir, "alias", "module.rig", "Q :: 3;\nA :: Q;\n");
+    write_scope_module(&a, dir, "same", "module.rig", "#import \"alias\";\n#if size_of(A) == 1 { }\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"alias\";\n#if true { A :: 4; }\n#if size_of(A) == 1 { }\n#import \"same\";\n"
+                           "main :: () { }\n"),
+              "main.rig:3:13: 'A' is declared in a top-level #if, so it can't decide another top-level #if\n"
+              "modules/same/module.rig:2:13: 'A' is not a type\n");
     // Nothing changed: the condition's error is said.
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#if false { N :: true; }\n#if N { }\nmain :: () { }\n"),
               "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n");
