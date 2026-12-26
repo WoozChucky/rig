@@ -245,6 +245,8 @@ struct Checker {
     Array<Ast_Proc *> operators[TOKEN_KIND_COUNT];  // the operators declared (spec 7.13), by token, in
                                                     // declaration order (checker.cpp's declare_top_level),
                                                     // which no scope has; never an instance
+    Table<bool> operator_symbols;               // the symbols given to them and their instances so far, each
+                                                // after its scope's number (checker.cpp's operator_symbol)
     bool operators_compared[TOKEN_KIND_COUNT];  // the tokens whose operators were compared for the ones
                                                 // declared twice (checker.cpp's check_operator_duplicates)
     bool operators_broken[TOKEN_KIND_COUNT];    // the tokens an operator's declaration the parser gave up
@@ -673,19 +675,19 @@ String operator_debug_name(Checker *c, Ast_Proc *proc);
 // (spec 9.1), 'operator+(program.Vec2, m.Color)'.
 void check_operator_names(Checker *c, Ast_Proc **procs, s64 count, String *names);
 
-// Operator proc's symbol, from its name (spec 7.13, 10.7): operator$, the
-// word for its token (operator_word), $, and what its name holds between
-// its outer parentheses, the spaces dropped and every other byte but a
-// letter, a digit and '_' made '$': operator$add$Vec2$Vec2. No name Rig
-// writes has a '$', and 'operator' is a keyword, so no other procedure's
-// symbol, nor a generic instance's (max$T$int), is one. Two whose names
-// differ only in such bytes, operator+(*[]int, Vec2) and operator+([]*int,
-// Vec2), are told apart as instance symbols are: the later gets $2, or
-// the next number that no other of its token's operators or their
-// instances of its scope has. Another scope's needn't be told apart here:
-// lowering puts a module's name before each of its symbols
-// (json.operator$add$Color$Color), and numbers any that still meet
-// (lower.cpp's symbol_of).
+// Operator proc's symbol, made once, from its name (spec 7.13, 10.7):
+// operator$, the word for its token (operator_word), $, and what its name
+// holds between its outer parentheses, the spaces dropped and every other
+// byte but a letter, a digit and '_' made '$': operator$add$Vec2$Vec2. No
+// name Rig writes has a '$', and 'operator' is a keyword, so no other
+// procedure's symbol, nor a generic instance's (max$T$int), is one. Two
+// whose names differ only in such bytes, operator+(*[]int, Vec2) and
+// operator+([]*int, Vec2), are told apart as instance symbols are: the later
+// gets $2, or the next number that no other operator of its scope, nor an
+// instance of one, was given (Checker.operator_symbols). Another scope's
+// needn't be told apart here: lowering puts a module's name before each of
+// its symbols (json.operator$add$Color$Color), and numbers any that still
+// meet (lower.cpp's symbol_of).
 String operator_symbol(Checker *c, Ast_Proc *proc);
 
 // check_expr.cpp

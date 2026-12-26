@@ -20437,6 +20437,94 @@ TEST(generic_operators_declared_twice_by_another_name) {
     arena_free(&a);
 }
 
+TEST(operators_declared_twice_among_many) {
+    // An operator on each of forty types, and among them some declared
+    // twice: each is said once, at the later, naming the first, whatever its
+    // operands' types are written as, and in the declarations' order. So it
+    // is when a global's value uses the operator before the signatures are
+    // checked, when an operand's type may be told by its name alone, or not:
+    // a view, an array, or an instance, whose types are compared then too.
+    Arena a = arena_make();
+    for (s64 early = 0; early < 2; early++) {
+        Array<u8> text = {};
+        add_text(&text, str(early ? "G := S7.{1} + S7.{2};\n" : "G := 1;\n"));
+        for (s64 i = 0; i < 40; i++) {
+            add_text(&text, string_printf(&a, "S%lld :: struct { v: int; }\n"
+                                              "operator + :: (a: S%lld, b: S%lld) -> int { return 1; }\n",
+                                          (long long)i, (long long)i, (long long)i));
+        }
+        add_text(&text, str("Box :: struct (T: Type) { v: T; }\n"                                             // 82
+                            "A :: S3;\n"                                                                      // 83
+                            "operator + :: (a: A, b: S3) -> int { return 2; }\n"                              // 84
+                            "operator + :: (a: S4, b: S5) -> int #symmetric { return 2; }\n"                  // 85
+                            "operator + :: (a: S5, b: S4) -> int { return 3; }\n"                             // 86
+                            "operator + :: (a: []S1, b: S1) -> int { return 4; }\n"                           // 87
+                            "operator + :: (a: []S2, b: S1) -> int { return 5; }\n"                           // 88
+                            "operator + :: (a: S1, b: []S1) -> int #symmetric { return 6; }\n"                // 89
+                            "operator + :: (a: Box($T), b: S1) -> int { return 7; }\n"                        // 90
+                            "operator + :: (a: Box($U), b: S1) -> int { return 8; }\n"                        // 91
+                            "operator + :: (a: Box($T), b: S2) -> int { return 9; }\n"                        // 92
+                            "operator + :: (a: Box(int), b: S1) -> int { return 10; }\n"                      // 93
+                            "operator + :: (a: Box(S1), b: S1) -> int { return 11; }\n"                       // 94
+                            "operator + :: (a: Box(int), b: S1) -> int { return 12; }\n"                      // 95
+                            "operator + :: (a: S3, b: S3) -> int { return 13; }\n"                            // 96
+                            "operator + :: (a: S3) -> int { return 14; }\n"                                   // 97
+                            "operator + :: (a: [2]S1, b: Nope) -> int { return 15; }\n"                       // 98
+                            "operator + :: (a: Box($V), b: S2) -> int { return 16; }\n"                       // 99
+                            "main :: () { }\n"));
+        array_add(&text, (u8)0);
+        String expected = string_printf(
+            &a, "%s"
+                "84:1: 'operator+(S3, S3)' is already declared at test.rig:9:1\n"
+                "86:1: 'operator+(S5, S4)' is already served by 'operator+(S4, S5)', #symmetric, at test.rig:85:1\n"
+                "89:1: 'operator+(S1, []S1)' is #symmetric, so it serves 'operator+([]S1, S1)', already declared at "
+                "test.rig:87:1\n"
+                "91:1: 'operator+(Box($U), S1)' is already declared at test.rig:90:1\n"
+                "95:1: 'operator+(Box(int), S1)' is already declared at test.rig:93:1\n"
+                "96:1: 'operator+(S3, S3)' is already declared at test.rig:9:1\n"
+                "97:1: operator + takes 2 parameters, its operands, not 1\n"
+                "98:29: unknown type 'Nope'\n"
+                "99:1: 'operator+(Box($V), S2)' is already declared at test.rig:92:1\n",
+            early ? "1:6: a global's value must be known while compiling, for now\n" : "");
+        CHECK_STR(check_with_preload(&a, (const char *)text.data), string_cstr(&a, expected));
+        array_free(&text);
+    }
+    arena_free(&a);
+}
+
+TEST(operator_symbols_are_told_apart_among_many) {
+    // An operator's symbol is no other's of its scope, a later one that
+    // would share it numbered, and an instance's is told apart from a
+    // declaration's the same way. Another token's has its own word.
+    Arena a = arena_make();
+    Checked c = check_src(&a, "S :: struct { v: int; }\n"
+                              "Box :: struct (T: Type) { v: T; }\n"
+                              "operator + :: (a: *[]int, b: S) -> int { return 1; }\n"
+                              "operator + :: (a: []*int, b: S) -> int { return 2; }\n"
+                              "operator - :: (a: *[]int, b: S) -> int { return 3; }\n"
+                              "operator + :: (a: Box($T), b: S) -> int { return 4; }\n"
+                              "operator + :: (a: [][]int, b: S) -> int { return 5; }\n"
+                              "main :: () { x: Box(*[]int); y: Box([]*int); s: S; i := x + s; j := y + s; }\n");
+    CHECK_STR(messages(&a, &c.list->diag), "");
+    const char *symbols[] = {"operator$add$$$$int$S", "operator$add$$$$int$S$2", "operator$sub$$$$int$S",
+                             "operator$add$Box$$T$$S", "operator$add$$$$$int$S"};
+    s64 found = 0;
+    for (s64 i = 0; i < c.file->procs.count; i++) {
+        Ast_Proc *proc = c.file->procs[i];
+        if (proc->op == TOKEN_EOF) continue;
+        if (found < 5) CHECK_STR(proc->symbol, symbols[found]);
+        found++;
+    }
+    CHECK_EQ(found, 5);
+    CHECK_EQ(c.file->instances.count, 2);
+    if (c.file->instances.count == 2) {
+        CHECK_STR(c.file->instances[0]->symbol, "operator$add$Box$$$$int$$S");
+        CHECK_STR(c.file->instances[1]->symbol, "operator$add$Box$$$$int$$S$2");
+    }
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
 TEST(operator_names_a_two_argument_instance) {
     // A message about an operator's body names a two-argument instance in
     // its types as messages name it.
@@ -21176,6 +21264,55 @@ TEST(import_ambiguity) {
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#load \"a.rig\";\n#import \"n\";\nmain :: () {}\n"),
               "a.rig:3:4: 'Color' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
               "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");
+    arena_free(&a);
+}
+
+TEST(operators_compared_early_look_up_no_more) {
+    // A use met before the operators' signatures are checked compares them
+    // first, looking up their operands' names only as far as each pair
+    // needs: a name of two imports is said there, in the instance the use
+    // is in, or later with its own operator, in none. The first of as many
+    // operands has its second looked up only beside one that may match its
+    // first; one after it always, and so has a generic one's struct.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "operators_compared_early");
+    const char *module = "X :: struct { v: int; }\nBox :: struct (T: Type) { v: T; }\n";
+    write_scope_module(&a, dir, "m", "module.rig", module);
+    write_scope_module(&a, dir, "n", "module.rig", module);
+    const char *start = "#import \"m\";\n#import \"n\";\nA :: struct { v: int; }\nC :: struct { v: int; }\n"
+                        "Vec :: struct (T: Type) { v: T; }\nG :: #run f(1);\n"
+                        "f :: (x: $T) -> int { a: A; b := a - a; return 1; }\n"
+                        "main :: () { }\n";
+    const char *own = "operator - :: (a: A, b: A) -> int { return 1; }\n";
+    const char *vec = "operator - :: (a: Vec($T)) -> int { return 1; }\n";
+    const char *x = "operator - :: (a: C, b: X) -> int { return 1; }\n";
+    const char *box = "operator - :: (a: Box($T)) -> int { return 1; }\n";
+    struct {
+        const char *first, *second, *said;
+        s64 line, col;
+        bool in_f;  // whether it's said in f's chain
+    } cases[] = {
+        {x, own, "'X' is both", 9, 25, false},
+        {own, x, "'X' is both", 10, 25, true},
+        {own, box, "'Box' is both", 10, 19, false},
+        {vec, box, "'Box' is both", 10, 19, true},
+    };
+    for (auto &k : cases) {
+        String text = string_printf(&a, "%s%s%s%s", start, k.first, k.second, k.first == vec ? own : "");
+        String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+        CHECK(os_write_file(path, text));
+        Diagnostics d = {};
+        check(load_program(&a, &d, path, text), &a, &d);
+        CHECK_EQ(d.messages.count, 1);
+        if (d.messages.count == 1) {
+            Diagnostic *m = &d.messages[0];
+            CHECK_EQ(m->pos.line, k.line);
+            CHECK_EQ(m->pos.col, k.col);
+            CHECK(string_eq(string_slice(m->message, 0, str(k.said).count), str(k.said)));
+            CHECK_EQ(m->context.count > 0, k.in_f);
+        }
+        diag_free(&d);
+    }
     arena_free(&a);
 }
 

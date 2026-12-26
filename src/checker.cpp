@@ -5552,29 +5552,6 @@ static String signature_name(Checker *c, Ast_Proc *proc) {
     return operator_name_of(c, proc, proc->is_generic || !operands_known(proc), type_name);
 }
 
-// Whether `symbol` is the symbol of an operator among c->operators[op]
-// other than proc, or of one of their instances, declared in proc's scope:
-// lowering puts a module's name before the symbol of each of its
-// declarations (spec 10.7), so two modules' operator+(Color, Color), on
-// their own Colors, are json.operator$add$Color$Color and
-// paint.operator$add$Color$Color, and only one scope's need telling apart.
-// (The program's and Preload's, which have no name before them, lowering
-// tells apart itself, should they meet: lower.cpp's symbol_of.) An
-// instance is its generic's scope's (its node is in its generic's file).
-static bool operator_symbol_taken(Checker *c, Ast_Proc *proc, String symbol) {
-    Array<Ast_Proc *> &declared = c->operators[proc->op];
-    s32 scope = check_scope_of(c, proc->pos.file);
-    for (s64 i = 0; i < declared.count; i++) {
-        Ast_Proc *other = declared[i];
-        if (check_scope_of(c, other->pos.file) != scope) continue;
-        if (other != proc && string_eq(other->symbol, symbol)) return true;
-        for (s64 k = 0; k < other->instances.count; k++) {
-            if (other->instances[k]->proc != proc && string_eq(other->instances[k]->symbol, symbol)) return true;
-        }
-    }
-    return false;
-}
-
 // The bytes of `name` from `start` up to `end` as a symbol has them (spec
 // 10.7), onto *text: its spaces dropped, and every byte that isn't a
 // letter, a digit or '_' made '$', which no name Rig writes has. An
@@ -5589,8 +5566,19 @@ static void add_symbol_bytes(Array<u8> *text, String name, s64 start, s64 end) {
     }
 }
 
+// Only the symbols of one scope need telling apart, since lowering puts a
+// module's name before the symbol of each of its declarations (spec 10.7):
+// two modules' operator+(Color, Color), on their own Colors, are
+// json.operator$add$Color$Color and paint.operator$add$Color$Color. So each
+// is kept in Checker.operator_symbols after its scope's number and a space,
+// and is the rest of that key. (The program's and Preload's, which have no
+// name before them, lowering tells apart itself, should they meet:
+// lower.cpp's symbol_of.) An instance is its generic's scope's (its node is
+// in its generic's file).
 String operator_symbol(Checker *c, Ast_Proc *proc) {
+    String scope = string_printf(c->arena, "%d ", check_scope_of(c, proc->pos.file));
     Array<u8> text = {};
+    add_text(&text, scope);
     add_text(&text, str("operator$"));
     add_text(&text, str(operator_word(proc->op)));
     array_add(&text, (u8)'$');
@@ -5602,11 +5590,12 @@ String operator_symbol(Checker *c, Ast_Proc *proc) {
     add_symbol_bytes(&text, name, open + 1, name.count - 1);
     String base = string_copy(c->arena, {text.data, text.count});
     array_free(&text);
-    String symbol = base;
-    for (s64 number = 2; operator_symbol_taken(c, proc, symbol); number++) {
-        symbol = string_printf(c->arena, STR_FMT "$%lld", STR_ARG(base), (long long)number);
+    String key = base;
+    for (s64 number = 2; table_get(&c->operator_symbols, key); number++) {
+        key = string_printf(c->arena, STR_FMT "$%lld", STR_ARG(base), (long long)number);
     }
-    return symbol;
+    table_put(&c->operator_symbols, key, true);
+    return string_slice(key, scope.count, key.count - scope.count);
 }
 
 bool check_operator_declaration(Checker *c, Ast_Proc *proc) {
@@ -5654,21 +5643,140 @@ static Declared_Twice declared_twice(Checker *c, Ast_Proc *earlier, Ast_Proc *la
     return TWICE_NOT;
 }
 
+static bool is_name_byte(u8 b);
+
+// Whether generic operator proc declares a parameter `name`, $T in its types
+// or its own, read from the types as written: generic_parameters would look
+// up the structs they name.
+static bool declares_parameter(Checker *c, Ast_Proc *proc, String name) {
+    for (s64 i = 0; i < proc->params.count; i++) {
+        if (proc->params[i]->is_baked && string_eq(proc->params[i]->name, name)) return true;
+        String text = written_type_text(c, proc->params[i]->type_expr);
+        for (s64 at = 0; at < text.count; at++) {
+            if (text.data[at] != '$') continue;
+            s64 end = at + 1;
+            while (end < text.count && is_name_byte(text.data[end])) end++;
+            if (string_eq(string_slice(text, at + 1, end - at - 1), name)) return true;
+        }
+    }
+    return false;
+}
+
+// Operator proc's operands as a number, *key, the same for two declared
+// twice, whatever their order: the sum of each operand's hash. Its type is
+// hashed by its address: the one its parameter has, `checked`, or what its
+// name alone tells before that (operand_type_by_name). A generic's operand
+// has only its text: the name before the first '(', Vec for Vec($N), is
+// hashed, a generic struct's, which two alike both write, where the names of
+// their parameters, $N and $M, may differ (generic_operands_alike); or
+// nothing, for one with no '('. False when an operand's type isn't told.
+static bool operands_key(Checker *c, Ast_Proc *proc, bool checked, u64 *key) {
+    *key = 0;
+    for (s64 i = 0; i < proc->params.count; i++) {
+        Ast_Param *param = proc->params[i];
+        if (proc->is_generic) {
+            String text = written_type_text(c, param->type_expr);
+            s64 open = 0;
+            while (open < text.count && text.data[open] != '(') open++;
+            s64 start = open;
+            while (open < text.count && start > 0 && is_name_byte(text.data[start - 1])) start--;
+            String name = string_slice(text, start, open - start);
+            if (!declares_parameter(c, proc, name)) *key += hash_string(name);
+            continue;
+        }
+        Type *t = checked ? param->type : operand_type_by_name(c, proc, param->type_expr);
+        if (!t) return false;
+        *key += hash_add(0, (u64)t);
+    }
+    return true;
+}
+
+// A declaration of an operator in the list of those that share its key
+// (operands_key), in order: the only ones it may be declared twice beside.
+// Each is known by its index in Checker.operators.
+struct Same_Operands {
+    u64 key;
+    s64 first;  // the list's first
+    s64 last;   // the list's last so far, in its first's
+    s64 next;   // the next in the list, or the declarations' count
+};
+
+// Lists the declarations `declared` of an operator by their operands
+// (Same_Operands), `checked` as operands_key takes it, into *lists, and those
+// whose operands' types aren't told into *untold, each in a list of its own.
+// Before they're `checked`, the first of as many operands, generic or not
+// alike, goes with the untold too, its names not looked up, and so does one
+// of more than two, a mistake. A lookup may say a mistake itself, a name two
+// imports have: compared with the first, each of the others has all its names
+// looked up, but the first only those that some pair needs.
+static void list_same_operands(Checker *c, Array<Ast_Proc *> declared, bool checked, Array<Same_Operands> *lists,
+                               Array<s64> *untold) {
+    Table<s64> first_of = {};  // by a key, where it is in *lists, which is never moved
+    bool met[2][3] = {};       // whether one of as many operands came before, by whether it's generic
+    lists->count = untold->count = 0;
+    array_reserve(lists, declared.count);
+    for (s64 i = 0; i < declared.count; i++) {
+        array_add(lists, Same_Operands{0, i, i, declared.count});
+        Same_Operands *own = &(*lists)[i];
+        Ast_Proc *proc = declared[i];
+        s64 operands = proc->params.count;
+        bool alone = !checked && (operands > 2 || !met[proc->is_generic][operands]);
+        if (operands <= 2) met[proc->is_generic][operands] = true;
+        if (alone || !operands_key(c, proc, checked, &own->key)) {
+            array_add(untold, i);
+            continue;
+        }
+        String key = {(const u8 *)&own->key, (s64)sizeof own->key};
+        s64 *first = table_get(&first_of, key);
+        if (!first) {
+            table_put(&first_of, key, i);
+            continue;
+        }
+        own->first = *first;
+        Same_Operands *head = &(*lists)[*first];
+        (*lists)[head->last].next = i;
+        head->last = i;
+    }
+    table_free(&first_of);
+}
+
 void check_operator_duplicates(Checker *c, Token_Kind op) {
     if (c->operators_compared[op]) return;
     c->operators_compared[op] = true;
     Array<Ast_Proc *> &declared = c->operators[op];
+    if (declared.count < 2) return;
     // The parameters' types of the declarations that may be declared twice
     // beside another (may_be_declared_twice), checked first, in order
     // (check_operator_params): a pair that can't be is never compared, so no
     // type is laid out for it. Then the whole signatures of the pairs that
     // are (declared_twice), so one its own rules refuse is compared with
     // none: only those lay out their results' types.
+    //
+    // A library may declare an operator for each of thousands of types, so
+    // not every pair is looked at, only those whose operands are the same
+    // (list_same_operands): by name before the parameters' types are
+    // checked, where one whose name doesn't tell may be any other's, and by
+    // those types after. The first part is only for a use met before check()'s
+    // pass over the declarations ends: after it, all are checked.
+    Array<Same_Operands> lists = {};
+    Array<s64> untold = {};
     Array<bool> needed = {};
-    for (s64 i = 0; i < declared.count; i++) array_add(&needed, false);
+    bool all_checked = true;
     for (s64 i = 0; i < declared.count; i++) {
-        for (s64 j = 0; j < i; j++) {
+        array_add(&needed, false);
+        all_checked = all_checked && declared[i]->resolve == RESOLVE_DONE;
+    }
+    if (!all_checked) list_same_operands(c, declared, false, &lists, &untold);
+    for (s64 i = 0; i < lists.count; i++) {
+        for (s64 j = lists[i].first; j < i; j = lists[j].next) {
             if (!may_be_declared_twice(c, declared[j], declared[i])) continue;
+            needed[i] = needed[j] = true;
+        }
+    }
+    for (s64 u = 0; u < untold.count; u++) {
+        s64 i = untold[u];
+        for (s64 j = 0; j < declared.count; j++) {
+            if (j == i || !may_be_declared_twice(c, declared[j < i ? j : i], declared[j < i ? i : j])) continue;
             needed[i] = needed[j] = true;
         }
     }
@@ -5676,8 +5784,10 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
         if (needed[i]) check_operator_params(c, declared[i]);
         needed[i] = false;
     }
+    list_same_operands(c, declared, true, &lists, &untold);
+    array_free(&untold);
     for (s64 i = 0; i < declared.count; i++) {
-        for (s64 j = 0; j < i; j++) {
+        for (s64 j = lists[i].first; j < i; j = lists[j].next) {
             if (declared_twice(c, declared[j], declared[i]) == TWICE_NOT) continue;
             needed[i] = needed[j] = true;
         }
@@ -5697,7 +5807,7 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
         // One refused already, by its own rules or found declared twice, is
         // compared with none.
         Ast_Proc *later = declared[i];
-        for (s64 j = 0; j < i; j++) {
+        for (s64 j = lists[i].first; j < i; j = lists[j].next) {
             Ast_Proc *earlier = declared[j];
             if (later->refused || earlier->refused) continue;
             Declared_Twice twice = declared_twice(c, earlier, later);
@@ -5744,6 +5854,7 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
             break;
         }
     }
+    array_free(&lists);
     return_to_scopes(c, scopes);
     c->diag->context = outer_context;
 }
@@ -6385,6 +6496,7 @@ static void free_checker_fields(Checker *c) {
     for (s64 i = 0; i < c->indexed.count; i++) table_free(&c->indexed[i]->member_index);
     array_free(&c->indexed);
     for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) array_free(&c->operators[op]);
+    table_free(&c->operator_symbols);
     for (s32 place = 0; place < BRANCH_NAME_PLACE_COUNT; place++) table_free(&c->branch_names.places[place]);
     array_free(&c->branch_names.declarations);
 }
