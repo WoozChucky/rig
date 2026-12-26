@@ -1489,7 +1489,9 @@
 //   a parameter with one ("a '$' parameter can't come after one with a
 //   default value, since each parameter after that needs one", at the '$')
 //   and using. A constant parameter's name in a type is "'N' is not a
-//   type".
+//   type", but one whose own type is a mistake, $T: Typo, said there, may
+//   have been meant as a type's: it says nothing more, nor does a type
+//   given to it by a call checked after the signature.
 // - A call checks a $T: Type's argument as a type value (check_type_value)
 //   when it names a type, as a value otherwise: "argument 2 of 'get' must
 //   be a type, for '$T: Type'". A $N's converts to N's type as any
@@ -1612,17 +1614,17 @@
 //   braces is "'T' is already declared at PATH:L:C"; and their written
 //   types, the parameters taken as types and constants still to be known
 //   (check_generic_fields, a name at a time with at_generic_type_name:
-//   "unknown type 'Nope'", "'N' is not a type", "'void' is only a
-//   pointer's target, as in *void"; an instance's name, its count and a
-//   written type where it takes a constant, as in a generic procedure's
-//   signature, "'Vec2' isn't generic, so it takes no arguments"), array
-//   counts and instances' other arguments left to each instance; a name
-//   of an alias being worked out, whose value needs the generic, is
-//   checked once the alias is (finish_generic_fields). One whose own check
-//   said a mistake makes no instance (Ast_Struct.had_errors): its uses
-//   have no type and say nothing more, and one made before the mistake
-//   was found, by a field's type through an alias, is never laid out
-//   (instance_may_be_laid_out).
+//   "unknown type 'Nope'", "'N' is not a type", but nothing for one whose
+//   own type is a mistake, "'void' is only a pointer's target, as in
+//   *void"; an instance's name, its count and a written type where it
+//   takes a constant, as in a generic procedure's signature, "'Vec2'
+//   isn't generic, so it takes no arguments"), array counts and instances'
+//   other arguments left to each instance; a name of an alias being worked
+//   out, whose value needs the generic, is checked once the alias is
+//   (finish_generic_fields). One whose own check said a mistake makes no
+//   instance (Ast_Struct.had_errors): its uses have no type and say nothing
+//   more, and one made before the mistake was found, by a field's type
+//   through an alias, is never laid out (instance_may_be_laid_out).
 // - An instance is written where a type goes, Map(string, int)
 //   (AST_TYPE_INSTANCE), worked out once per written type
 //   (check_written_instance, Ast_Type.instance_type): a name that is no
@@ -1765,16 +1767,17 @@
 //   check()'s pass over the bodies (check_generic_modify), a generic
 //   struct's after its own check. Its variables (Ast_Modify.vars) are the
 //   generic's type and constant parameters, in its order, at what declares
-//   them, a type one of type Type, a constant one of its constant's type;
-//   its body declares them in its scope (checker.cpp's check_body), so a
-//   local can't take their names there. Its body is checked with
-//   check_reached_body, then what it reaches walked (check_run.cpp's
-//   reach_modify), so a body it calls has no errors before it runs; a call
-//   of main there is "main is where the program starts; #modify can't call
-//   it", at the #modify. Any mistake sets Ast_Modify.had_errors and the
-//   generic's had_errors: it makes no instance, and its uses say nothing
-//   more. A procedure's other parameters aren't in its scope: no call's
-//   arguments exist when it runs. A use of the generic from the block, or
+//   them, a type one of type Type, a constant one of its constant's type
+//   (none when its own check refused it); its body declares them in its
+//   scope (checker.cpp's check_body), so a local can't take their names
+//   there. Its body is checked with check_reached_body, then what it
+//   reaches walked (check_run.cpp's reach_modify), so a body it calls has
+//   no errors before it runs; a call of main there is "main is where the
+//   program starts; #modify can't call it", at the #modify. Any mistake
+//   sets Ast_Modify.had_errors and the generic's had_errors: it makes no
+//   instance, and its uses say nothing more. A procedure's other
+//   parameters aren't in its scope: no call's arguments exist when it
+//   runs. A use of the generic from the block, or
 //   from code it reaches, finds the check under way: "'sum' can't be used
 //   in its own #modify, which decides its instances", at the use, the
 //   block's mistake. So does a declaration or a body under way since before

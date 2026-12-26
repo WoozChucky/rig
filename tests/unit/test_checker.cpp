@@ -15766,6 +15766,40 @@ TEST(baked_parameter_mistakes) {
         {"e4 :: (a: *[#run size_of(T)]int, $T: Type) { }", "10:26: 'T' is used before '$T' declares it\n"},
         {"e5 :: (a: *[T.[1, 2].count]int, $T: Type) { }", "10:13: 'T' is used before '$T' declares it\n"},
         {"count :: ($N: int, a: N) { }", "10:23: 'N' is not a type\n"},
+        // A parameter whose own type is a mistake may have been meant as a
+        // type's or a constant's, so its uses say nothing more, nor does a
+        // type given for it. One before it is a mistake of its own.
+        {"main :: () { typo(int, 1, null, 2, 3); }\n"
+         "typo :: ($T: Typ, a: T, b: *[2]T, $U: T, c: U) -> T { return a; }\n",
+         "11:14: unknown type 'Typ'\n"},
+        {"main :: () { typo([]int, 1); }\ntypo :: ($T: *int, a: T(int)) -> [T]int { }\n",
+         "11:14: a '$' parameter is a type, '$T: Type', or a constant of a number, bool, enum or string type, "
+         "not '*int'\n"},
+        {"typo :: ($T: Typ, a: Nope, b: T) { nope; }",
+         "10:14: unknown type 'Typ'\n10:22: unknown type 'Nope'\n10:36: unknown identifier 'nope'\n"},
+        {"typo :: (a: T, $T: Typ) { }", "10:13: 'T' is not a type\n10:20: unknown type 'Typ'\n"},
+        // One beside it whose type is fine keeps its own mistakes, as does
+        // a plain parameter.
+        {"main :: () { typo(int, int, 1, int); }\ntypo :: ($T: Typ, $N: int, a: N, b: int) { }",
+         "10:24: 'int' is a type, not a value\n10:32: 'int' is a type, not a value\n11:14: unknown type 'Typ'\n"
+         "11:31: 'N' is not a type\n"},
+        // So does one refused for its default. A $N of a struct's N whose
+        // own type is a mistake says nothing more.
+        {"main :: () { typo(int); }\ntypo :: ($N: int = 3, a: N) { }",
+         "10:19: 'int' is a type, not a value\n11:18: a parameter that declares '$N' can't have a default value, "
+         "for now\n11:26: 'N' is not a type\n"},
+        {"Bad :: struct (T: Type, N: Typ) { a: T; }\ntypo :: (b: Bad($T, $N), a: N) -> N { return a; }",
+         "10:28: unknown type 'Typ'\n"},
+        // So does a built-in type, whatever a parameter is named.
+        {"typo :: ($int: Typ, $N: int, a: N, b: int(3)) { }",
+         "10:11: 'int' is a built-in type\n10:16: unknown type 'Typ'\n10:33: 'N' is not a type\n"
+         "10:39: 'int' isn't generic, so it takes no arguments\n"},
+        // A call checked before the signature takes no parameter for one.
+        {"main :: () { }\nx := typo(int);\ntypo :: ($N: int) -> int { return N; }",
+         "11:11: 'int' is a type, not a value\n"},
+        // A type that is a circle back to the signature is the one mistake.
+        {"main :: () { }\ncirc :: ($N: A, a: N) -> int { return 1; }\nA :: #type [circ(1, 2)]int;",
+         "11:1: 'circ' is defined in terms of itself\n"},
         // A second $N is the one mistake, said once.
         {"count :: ($N: int, a: $N) { }",
          "10:23: 'N' is declared twice; '$' goes on its first use only, as in (a: $T, b: T)\n"},
@@ -15785,9 +15819,11 @@ TEST(baked_parameter_mistakes) {
         CHECK_STR(check_source(&a, string_cstr(&a, text)), k.message);
     }
     // After a #load failed (lost_a_file), a $N's type declared nowhere may
-    // be the lost file's: nothing is said, and no call makes an instance.
-    Token_List *list = src("f :: ($N: Foo) -> int { return 1; }\n"
-                           "main :: () { x := f(3); }\n");
+    // be the lost file's: nothing is said, not of N used as a type or given
+    // one either, nor in a generic struct, and no call makes an instance.
+    Token_List *list = src("f :: ($N: Foo, a: N) -> int { return 1; }\n"
+                           "S :: struct (T: Foo) { a: T; }\n"
+                           "main :: () { x := f(3, 1); y := f(int, 1); z: S(int); }\n");
     Ast_File *file = parse(list->tokens, &a, &list->diag);
     file->lost_a_file = true;
     check(file, &a, &list->diag);
@@ -16752,6 +16788,16 @@ TEST(generic_struct_declaration_mistakes) {
         {"S :: struct (T: Type) { a: Nope; }\n", "x: S(int); y: S(u8);", "1:28: unknown type 'Nope'\n"},
         {"S :: struct (T: Type) { a: *[]Nope; }\n", "x: S(int); y: S(u8);", "1:31: unknown type 'Nope'\n"},
         {"S :: struct (N: int) { a: N; }\n", "x: S(1); y: S(2);", "1:27: 'N' is not a type\n"},
+        // One whose own type is a mistake may have been meant as a type's.
+        {"S :: struct (T: Typ) { a: T; b: *[]T; c: T(int); }\n", "x: S(int); y: S(1);",
+         "1:17: unknown type 'Typ'\n"},
+        {"S :: struct (T: *int) { a: T; b: Nope; }\n", "x: S(int); y: S(1);",
+         "1:17: a struct's parameter is a type, 'T: Type', or a constant of a number, bool, enum or string type, "
+         "not '*int'\n1:34: unknown type 'Nope'\n"},
+        // A built-in type's name always means the type.
+        {"S :: struct (void: Typ) { a: void; }\n", "x: S(int); y: S(1);",
+         "1:14: 'void' is a built-in type\n1:20: unknown type 'Typ'\n"
+         "1:30: 'void' is only a pointer's target, as in *void\n"},
         {"S :: struct (T: Type) { a: void; }\n", "x: S(int); y: S(u8);",
          "1:28: 'void' is only a pointer's target, as in *void\n"},
         // An instance in a field's type is checked as one in a generic
@@ -17731,6 +17777,26 @@ TEST(modify_block_mistakes) {
                                      "f :: (v: $T) #modify { return fine(T != string); } { }\n"
                                      "main :: () { f(1); }\n"),
               "");
+    // A parameter whose own type is a mistake may have been meant as a
+    // type's: a block that uses it as one says nothing more.
+    CHECK_STR(check_with_preload(&a, "f :: ($T: Typ) #modify { return type_info(T).size == size_of(T); } { }\n"
+                                     "main :: () { f(int); f(1); }\n"),
+              "1:11: unknown type 'Typ'\n");
+    CHECK_STR(check_with_preload(&a, "S :: struct (T: Typ) #modify { return type_info(T).size == 8; } { a: T; }\n"
+                                     "main :: () { x: S(int); y: S(1); }\n"),
+              "1:17: unknown type 'Typ'\n");
+    // A local that takes its name is a mistake of its own.
+    CHECK_STR(check_with_preload(&a, "f :: ($T: Typ) #modify { T := 1; return T == 1; } { x: T; }\n"
+                                     "main :: () { f(int); }\n"),
+              "1:11: unknown type 'Typ'\n1:26: 'T' is already declared at test.rig:1:7\n");
+    // One whose own type is fine is a constant's: it's no type, though the
+    // parameter is refused for its default.
+    CHECK_STR(check_with_preload(&a, "f :: ($N: int = 3) #modify { return size_of(N) == 8; } { }\n"
+                                     "main :: () { }\n"),
+              "1:15: a parameter that declares '$N' can't have a default value, for now\n1:45: 'N' is not a type\n");
+    CHECK_STR(check_with_preload(&a, "f :: ($N: int) #modify { return size_of(N) == 8; } { }\n"
+                                     "main :: () { f(3); }\n"),
+              "1:41: 'N' is not a type\n");
     {
         // A return of one value gets its message here, an empty string
         // whose bytes are somewhere, so lowering copies none from nowhere.

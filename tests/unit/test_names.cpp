@@ -684,6 +684,19 @@ TEST(shadows_say_nothing) {
                                     "outer :: (a: $T) { helper(1); p: Pair(int); picky(2); }\n"
                                     "main :: () {}\n"),
                                 false);
+    // A parameter whose own type is a mistake, as when $T: Type is being
+    // typed: its shadow binds a constant of no type, whose uses as a type
+    // crashed (issue #440).
+    check_shadows_leave_nothing(&a,
+                                str("Pair :: struct (T: Type) { v: T; }\n"
+                                    "f :: ($T: Typ, a: T, b: *T, p: Pair(T)) -> [2]T {\n"
+                                    "    x: T; y := size_of(T); z: [T]int; q: Pair(T); w: T(int); #if T == 1 { }\n"
+                                    "    return .{};\n"
+                                    "}\n"
+                                    "main :: () { f(int, 1, null, .{}); }\n"),
+                                true);
+    // One refused before its type, a fine one, is looked at has none either.
+    check_shadows_leave_nothing(&a, str("f :: ($N: int = 3, a: N) { x: N; }\nmain :: () {}\n"), true);
     // A generic whose shadow says "'C' is not a type", a note of it
     // recorded (Ast_File.constants_not_types): it isn't left behind. check()
     // frees the notes at its end, so their count can't be compared after

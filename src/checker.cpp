@@ -478,7 +478,8 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
             return resolve_struct(c, bound->decl);
         }
         return bound;
-    } else if (decl->kind == AST_CONST && !decl->type && written_as_top_level_type(c, ((Ast_Const *)decl)->value) &&
+    } else if (decl->kind == AST_CONST && !decl->type && ((Ast_Const *)decl)->value &&
+               written_as_top_level_type(c, ((Ast_Const *)decl)->value) &&
                may_call_instance(c, ((Ast_Const *)decl)->value) &&
                (((Ast_Const *)decl)->resolve != RESOLVE_NOT_YET || may_be_alias(c, (Ast_Const *)decl))) {
         // A constant whose value is written as a type may be, but which has
@@ -492,7 +493,11 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
         // procedure (may_call_instance), whether worked out yet or not: the
         // branch below says so, and records the note, which check()
         // withdraws at its end when the constant has no type and its own
-        // declaration said a mistake (withdraw_repeated_not_a_type).
+        // declaration said a mistake (withdraw_repeated_not_a_type). So
+        // says a parameter's with no type, $T: Typo's or a refused one's,
+        // in its generic's shadow, a constant with no value
+        // (check_generic.cpp's check_shadow), whose messages are all
+        // withdrawn.
     } else if (decl->kind == AST_VAR && decl->type == &type_type && !c->modify) {
         // The same variable outside the block's own code: in a #run's
         // operand in the block (check_run.cpp's check_run sets Checker.modify
@@ -510,9 +515,12 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
                    "'" STR_FMT "' is a variable of type 'Type', not a type; type_info(" STR_FMT
                    ") describes it, as in type_info(" STR_FMT ").size",
                    STR_ARG(written->name), STR_ARG(written->name), STR_ARG(written->name));
-    } else if (decl->kind == AST_VAR && ((Ast_Var *)decl)->is_guess && !decl->type) {
+    } else if (decl->kind == AST_VAR && (((Ast_Var *)decl)->is_guess || ((Ast_Var *)decl)->is_mistyped) &&
+               !decl->type) {
         // A name only guessed, of no type, which may have been a type's
-        // (`struct P { int a; };` in a body): its statement's error was said.
+        // (`struct P { int a; };` in a body): its statement's error was
+        // said. Or a #modify block's variable of a mistyped parameter: the
+        // parameter's was.
     } else if (decl->kind != AST_PROC || !((Ast_Proc *)decl)->is_broken) {
         // A module's as written, "'J.count' is not a type".
         diag_error(c->diag, written->pos, "'" STR_FMT "' is not a type",
