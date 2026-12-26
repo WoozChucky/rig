@@ -439,8 +439,8 @@ static Type *resolve_type_name(Checker *c, Ast_Type *written, bool behind_pointe
     if (decl) return resolve_declared_type(c, written, decl, behind_pointer);
     // Two imports' type of the name, said already: it means neither.
     if (check_said_ambiguous(c, written->pos)) return nullptr;
-    // A decider knows only the base: a struct a top-level #if's branch
-    // declares is no unknown type, but one no condition may use.
+    // In a decider, a struct a top-level #if's branch declares is no
+    // unknown type, but one no condition may use.
     if (c->deciding && check_in_a_branch(c, written->name, written->pos)) return nullptr;
     if (!c->lost_a_file) diag_error(c->diag, written->pos, "unknown type '" STR_FMT "'", STR_ARG(written->name));
     return nullptr;
@@ -4401,14 +4401,13 @@ static String shown_string(Arena *a, String name) {
 // file couldn't be read, which may have declared it, a top-level #if's
 // condition failed, whose undecided branches may, or a block comment is
 // never closed, which may hold it (Checker.lost_a_file).
-// A decider, which knows only the base, finds no library a top-level #if's
-// branch declares, as `#if OS == .WINDOWS { gl :: ... } else { gl :: ... }`
-// does: a condition that reaches the signature uses that name, which is
-// "'gl' is declared in a top-level #if, so it can't decide another
-// top-level #if" (check_in_a_branch), as any such name is, never "isn't a
-// library". The procedure then has no library, but the program has that
-// error, and a #run that calls it doesn't run (check_run.cpp's walk_proc):
-// it isn't libc's.
+// A decider finds no library a top-level #if's branch declares, as
+// `#if OS == .WINDOWS { gl :: ... } else { gl :: ... }` does: a condition
+// that reaches the signature uses that name, which is "'gl' is declared in
+// a top-level #if, so it can't decide another top-level #if"
+// (check_in_a_branch), as any such name is, never "isn't a library". The
+// procedure then has no library, but the program has that error, and a #run
+// that calls it doesn't run (check_run.cpp's walk_proc): it isn't libc's.
 static void find_foreign_library(Checker *c, Ast_Proc *proc) {
     if (string_eq(proc->foreign_library, str("libc"))) return;
     Ast *found = find_name(c, proc->foreign_library, proc->library_pos);
