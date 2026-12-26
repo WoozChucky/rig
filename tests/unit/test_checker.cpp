@@ -16193,6 +16193,9 @@ TEST(an_alias_of_no_type_is_one_mistake) {
          "1:6: 300 doesn't fit in 'u8'\n3:4: 'T' is not a type\n"},
         // Or it's the alias's own, a circle through a value.
         {"g: T;\nT :: NT;\nNT :: T == 5;\nmain :: () { }\n", "2:1: 'T' is defined in terms of itself\n"},
+        // U's note, which the circle's error says, isn't the one T's goes for.
+        {"g: U;\nh: T;\nU :: T;\nT :: NT;\nNT :: U == 5;\nmain :: () { }\n",
+         "2:4: 'T' is not a type\n3:1: 'U' is defined in terms of itself\n"},
         // Two aliases are two mistakes, and so are two uses of a constant
         // that is no alias.
         {"NT :: 5;\nT :: NT;\nU :: NT;\ng: U;\nh: T;\ni: U;\nmain :: () { }\n",
@@ -20484,6 +20487,7 @@ static String check_scoped(Arena *a, String dir, const char *text, Ast_File **tr
     Ast_File *file = load_program(a, &d, path, str(text));
     CHECK_STR(file->load_failure, "");
     check(file, a, &d);
+    CHECK_EQ(d.error_count, d.messages.count);  // whatever check() withdrew
     diag_sort(&d);
     String absolute = replaced(a, path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS), str("\\"), "/");
     String preload = {};
