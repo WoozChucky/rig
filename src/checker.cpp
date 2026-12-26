@@ -362,13 +362,12 @@ static Type *resolve_written_inner(Checker *c, Ast_Type *written, bool behind_po
     }
 }
 
-// resolve_written_inner, the type kept on the written type (Ast_Type.resolved)
-// for an editor, and for check_enum_type, which keeps what a decider found:
-// not in its Ast.type, which a result's written type holds for lowering
-// (resolve_signature). A resolution that fails, its mistake said, leaves what
-// an earlier one found. An enum's integer type is worked out here, where a
-// struct's layout would be, whatever names the enum: its own name, a
-// module's, an alias or a type parameter.
+// resolve_written_inner, the type kept on the written type for an editor
+// (Ast_Type.resolved): not in its Ast.type, which a result's written type
+// holds for lowering (resolve_signature). A resolution that fails, its
+// mistake said, leaves what an earlier one found. An enum's integer type is
+// worked out here, where a struct's layout would be, whatever names the
+// enum: its own name, a module's, an alias or a type parameter.
 static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer) {
     Type *t = resolve_written_inner(c, written, behind_pointer);
     if (t && t->kind == TYPE_ENUM && !behind_pointer) check_enum_type(c, t->enum_decl);
@@ -2061,28 +2060,20 @@ static void set_enum_integer(Type *t, Type *integer) {
 // there isn't laid out, it's only named. The mistake is said before returning
 // to the scopes: it's the enum's own, so the chain of an instance that reads
 // the size (enter_instance) doesn't follow it.
-//
-// A decider (Checker.deciding) knows only the names outside the top-level
-// #ifs, so what it finds right is looked at again by check(): a branch may
-// import a second of the name. Its answer stays the enum's all the same
-// (Ast_Type.resolved holds it), as a struct it laid out stays laid out: the
-// types and constants it made hold sizes it read.
 static void check_enum_type(Checker *c, Ast_Enum *e) {
     if (!e->type_expr || e->type_checked) return;
     e->type_checked = true;
-    bool decided = e->type_expr->resolved != nullptr;
     Outer_Scopes scopes = leave_scopes(c);  // its name is the top level's
     Type *written = resolve_written(c, e->type_expr, true);
     if (!written || written->kind != TYPE_INTEGER) {
         e->declared->size_unknown = true;
-    } else if (!decided) {
+    } else {
         set_enum_integer(e->declared, written);
     }
     if (written && written->kind != TYPE_INTEGER) {
         diag_error(c->diag, e->type_expr->pos, "an enum's type must be an integer type, not '" STR_FMT "'",
                    STR_ARG(type_name(c->arena, written)));
     }
-    if (c->deciding && !e->declared->size_unknown) e->type_checked = false;
     return_to_scopes(c, scopes);
 }
 

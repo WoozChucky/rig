@@ -20622,9 +20622,9 @@ TEST(import_ambiguity) {
 }
 
 TEST(import_ambiguity_after_an_if) {
-    // An enum's type a top-level #if's condition looked at, for the enum's
-    // size, is looked at again once the program is whole: the #if's branch
-    // may import another of its name.
+    // The name of an enum's type, which a top-level #if's condition read for
+    // the enum's size, is looked up again once the program is whole: the
+    // #if's branch may import another of its name (issue #436).
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "import_ambiguity_after_an_if");
     write_scope_module(&a, dir, "m", "module.rig", "Word :: u8;\n");
