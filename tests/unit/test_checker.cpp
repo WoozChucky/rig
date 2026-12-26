@@ -20768,6 +20768,10 @@ TEST(a_condition_in_what_a_branch_read_uses_nothing_a_branch_gave) {
          "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n"},
         {"#import \"m\";\nstruct DEBUG { a: int; }\n#if DEBUG { }\n", nullptr, nullptr, reads,
          "modules/sound/module.rig:2:1: expected identifier, found 'struct'\n"},
+        // The guess gives way to the N declared after it, not to m's.
+        {"#import \"m\";\nstruct N { a: int; }\nN :: true;\n#if N { }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:2:1: expected identifier, found 'struct'\n"
+         SAID("4:5", "N", "imported by an #import")},
         {"#import \"m\";\n#import \"wrong\";\n#if DEBUG { }\n", nullptr, nullptr, reads,
          "modules/wrong/module.rig:1:1: expected identifier, found 'struct'\n"},
         {"#import \"wrong\";\n#if DEBUG { }\n", nullptr, nullptr, "#import \"wrong\";\n#if true { #import \"sound\"; }",
