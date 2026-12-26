@@ -10,20 +10,20 @@
 
 **Spec:** `docs/rig-spec.md` 9.4 (new text); 3.11, 9.3, 10.1 and 10.8 (a line or a sentence each).
 
-**Prototype:** the whole change, tests and spec included, was built against main at f891481f and gave the results below. It isn't in the repository. The code here is the prototype's, without its longer comments: what they say is in the facts and decisions, and the implementer writes them.
+**Prototype:** the whole change, tests and spec included, was built against main at f891481f and gave the results below. It isn't in the repository. The code here is the prototype's, without its longer comments: what they say is in the facts and decisions, and the implementer writes them. It differs in one thing, found wrong when the plan was checked: how `take_diagnostic` finds the procedure (Fact 19).
 
 ## Global Constraints
 
 - A program that runs today is still built, to the same executable, in the same time. The two exceptions are under Limits.
 - `rig check`, the editor and `rig lsp-check` say what they said.
 - One mistake gives one error. A build with an error of these leaves no executable.
-- Comments are full sentences, wrapped like their neighbours. Only `tests/build/data_too_big` has expected output per system, with the runner's `expected.windows.err`, `expected.linux.err` and `expected.macos.err`.
+- Comments are full sentences, wrapped like their neighbours. Lines are at most 120 characters: the prototype's unit tests have five longer, to wrap. Only `tests/build/data_too_big` has expected output per system, with the runner's `expected.windows.err`, `expected.linux.err` and `expected.macos.err`.
 
 ## Facts (main at f891481f)
 
 **Windows, the whole program**
 
-1. **The limit is an image of 0x77000000 bytes, 1,996,488,704.** `g: [1996402520]u8` gives a `SizeOfImage` of exactly that and runs. One byte more gives 0x77001000, and Windows says `%1 is not a valid Win32 application`. The PE format limits an image to 2 GiB; the published kernel source has the exact number, `MM_SIZE_OF_LARGEST_IMAGE`. The linker checks neither.
+1. **The limit is an image of 0x77000000 bytes, 1,996,488,704.** In a program whose code and other data take 84 KB, `g: [1996402520]u8` gives a `SizeOfImage` of exactly that and runs. (They hold the compiler's own path, so another checkout's differ by a few pages: `main :: () { g[0] = 1; }` built by C:\dev\rig's takes 1996414808.) One byte more gives 0x77001000, and Windows says `%1 is not a valid Win32 application`. The PE format limits an image to 2 GiB; the published kernel source has the exact number, `MM_SIZE_OF_LARGEST_IMAGE`. The linker checks neither.
 2. Everything in the image counts: 1,000 globals of 3 MB, initialised or zeroed data, constants, a C object's variables. All build with exit 0 on main.
 3. From 4,294,967,295 bytes on, the section's 32-bit size wraps. The program then *starts*, and crashes with 0xc0000005 when it uses the variable.
 4. With `--optimize` an unneeded global is gone, so a program with a 3 GB one runs. It must still be accepted.
@@ -74,6 +74,7 @@
     | `rig check`, the first input | 0.059 | 0.062 |
 
     The last is steady on Linux, and none of the new code runs in `rig check`, but for the arena's, which isn't the cause: with main's arena it is the same. On Windows it is 0.073 and 0.074. It is taken for the place of the code in the executable, which wasn't proved.
+19. **A procedure can't be found by its LLVM function's address.** The prototype kept each function's pointer and compared it with the one LLVM named. With `--optimize`, the function made in place of one whose argument is dropped is often put where one already removed was, so another procedure matched: of 40 generated programs of 2 to 12 recursive procedures with an unused argument, 19 blamed another one, mostly Preload's (`'__array_add' needs more than ...`, at its place in Preload), or said `memset.1` or nothing for a procedure called `memset`. The new function takes the old one's name, so the name LLVM gave each procedure, kept when its function is made, finds it: 0 of 40 wrong, on Windows and on Linux.
 
 ## Decisions
 
@@ -104,7 +105,7 @@
 ## Review Focus
 
 1. **`take_diagnostic` now gets everything LLVM says while the object is written.** An error it doesn't know must fail the build with LLVM's words, and a warning must be printed. LLVM's text is matched twice (`stack frame size (`, `huge 'byval'`): should a new LLVM change it, the build must not succeed in silence. `llvm_refuses_a_frame_too_big` holds both.
-2. **The procedure is found by its LLVM function, or by its name.** The optimiser replaces a function whose argument it drops, and LLVM renames one called `memset`. The pointer of a removed function is compared, never followed.
+2. **The procedure is found by the name LLVM gave it** (Fact 19). The optimiser replaces a function whose argument it drops, and LLVM renames one called `memset`. A function the optimiser makes under a name of its own is no procedure's: the error is then said with that name and no place, and the build still fails.
 3. **`data_size` leaves zeroed variables out, but on Windows.** Look for a variable that is zeroed and yet written to the file, or the reverse.
 4. **`Diagnostics.context`** is set for one error and emptied after it.
 5. **`big_alloc` alone uses `calloc`.** An arena's small blocks are still zeroed by `arena_alloc`, as a reset leaves them dirty.
@@ -171,7 +172,7 @@ main :: () {
     in 'outer' with T = u8, called at tests/errors/frame_too_big.rig:40:5
 ```
 
-  In `test_llvm.cpp`, `llvm_refuses_a_frame_too_big` lowers each program for each target built, and checks `llvm_emit_object`'s result, its whole message, and that an object is there only when it succeeded:
+  In `test_llvm.cpp`, `llvm_refuses_a_frame_too_big` lowers each program for each target built, with Preload (`lower_with_preload`: without its procedures, which the optimiser removes, the last row doesn't show Fact 19), and checks `llvm_emit_object`'s result, its whole message, and that an object is there only when it succeeded:
 
   | Program | `optimize` | Refused for |
   |---|---|---|
@@ -192,7 +193,15 @@ const s64 FRAME_MAX_SIZE = ((s64)1 << 31) - 128;  // on every system
 void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnostics *d);
 ```
 
-- [ ] **Step 5: `src/llvm_backend.cpp`.** `Backend` gets `LLVMValueRef *functions;`, "each procedure's LLVM function, by IR index: one the optimiser removed is gone, its pointer only to be compared", set in `backend_build` where that array is made. Before `llvm_emit_object`:
+- [ ] **Step 5: `src/llvm_backend.cpp`.** `Backend` gets `String *names;`, "each procedure's name in LLVM, by IR index: its own, but where LLVM changed it, as one called memset; empty for one with no body". `backend_build` makes it beside `functions`, `b->names = arena_new_array<String>(a, m->procs.count ? m->procs.count : 1);`, and fills it after each `LLVMAddFunction` of the program's own:
+
+```cpp
+        size_t length = 0;
+        const char *name = LLVMGetValueName2(functions[i], &length);
+        b->names[i] = string_copy(a, String{(const u8 *)name, (s64)length});
+```
+
+  Before `llvm_emit_object`:
 
 ```cpp
 s64 target_memory_limit(Target t) {
@@ -217,18 +226,6 @@ void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnosti
                            (long long)target_memory_limit(t),
                            t == TARGET_WINDOWS_X64 ? "Windows runs" : "its code can reach");
     if (d && largest && total > target_memory_limit(t) / 2) diag_error(d, largest->pos, STR_FMT, STR_ARG(*error));
-}
-
-static s64 data_size(Backend *b) {
-    LLVMTargetDataRef layout = LLVMGetModuleDataLayout(b->module);
-    s64 size = 0;
-    for (LLVMValueRef g = LLVMGetFirstGlobal(b->module); g; g = LLVMGetNextGlobal(g)) {
-        LLVMValueRef first = LLVMGetInitializer(g);
-        bool zeroed = first && LLVMIsNull(first) && !LLVMIsGlobalConstant(g);
-        if (!first || (zeroed && b->target != TARGET_WINDOWS_X64)) continue;
-        size += (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(g));
-    }
-    return size;
 }
 
 struct Emission {
@@ -283,10 +280,9 @@ static void take_diagnostic(LLVMDiagnosticInfoRef info, void *data) {
     if (name) {
         name += strlen(in);
         String function = {(const u8 *)name, (s64)strlen(name) - 1};  // its closing quote left out
-        LLVMValueRef found = LLVMGetNamedFunction(e->b->module, string_cstr(e->b->arena, function));
         Ir_Proc *p = nullptr;
         for (s64 i = 0; i < e->m->procs.count; i++) {
-            if ((found && e->b->functions[i] == found) || (!p && string_eq(e->m->procs[i]->name, function))) p = e->m->procs[i];
+            if (string_eq(e->b->names[i], function)) p = e->m->procs[i];
         }
         say_frame_too_big(e, p, function);
     } else if (severity == LLVMDSError) {
@@ -312,7 +308,8 @@ static void limit_frames(Backend *b) {
     if (!ok && strstr(string_cstr(a, *error), "huge 'byval' arguments are unsupported")) {
         for (s64 i = 0; i < m->procs.count; i++) {
             Position at;
-            if (locals_size(m->procs[i], &at) > (u64)FRAME_MAX_SIZE) say_frame_too_big(&emission, m->procs[i], m->procs[i]->name);
+            Ir_Proc *p = m->procs[i];
+            if (locals_size(p, &at) > (u64)FRAME_MAX_SIZE) say_frame_too_big(&emission, p, p->name);
         }
         if (said.count) *error = said;
     }
@@ -361,9 +358,25 @@ main :: () { table.bytes[0] = 1; }
 
   **Never run `data_too_big` on main:** it writes `filled` and `constant` to disk, 5 GB each and twice.
 
-- [ ] **Step 2: Run `bin/unit-tests llvm_refuses_a_program`** with the first row's cases left out, for the same reason. Expected: `0 passed, 1 failed`.
+- [ ] **Step 2: Run `bin/unit-tests llvm_refuses_a_program`** with the first row's cases left out, for the same reason, and before `test_driver.cpp`'s test is added, as the unit tests don't compile with it until Step 5. Expected: `0 passed, 1 failed`.
 - [ ] **Step 3: `src/lower.cpp`.** So that each constant has a place: `add_global_array` sets `g.pos = value->pos;`, and `read_only_global` takes its node as an `Ast *` (its key is `const void *pointer = node; pointer_key(&pointer)`) and sets `g.pos = node->pos;`. `Ir_Global.pos`'s comment says so.
-- [ ] **Step 4: `src/llvm_backend.cpp`.** In `llvm_emit_object`, after the optimiser and before anything is written, `if (ok && data_size(&b) > target_memory_limit(t)) { llvm_say_too_big(m, t, a, error, d); ok = false; }`.
+- [ ] **Step 4: `src/llvm_backend.cpp`.** Before `struct Emission` (not in Task 1, where nothing calls it, a warning):
+
+```cpp
+static s64 data_size(Backend *b) {
+    LLVMTargetDataRef layout = LLVMGetModuleDataLayout(b->module);
+    s64 size = 0;
+    for (LLVMValueRef g = LLVMGetFirstGlobal(b->module); g; g = LLVMGetNextGlobal(g)) {
+        LLVMValueRef first = LLVMGetInitializer(g);
+        bool zeroed = first && LLVMIsNull(first) && !LLVMIsGlobalConstant(g);
+        if (!first || (zeroed && b->target != TARGET_WINDOWS_X64)) continue;
+        size += (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(g));
+    }
+    return size;
+}
+```
+
+  In `llvm_emit_object`, after the optimiser and before anything is written, `if (ok && data_size(&b) > target_memory_limit(t)) { llvm_say_too_big(m, t, a, error, d); ok = false; }`.
 
 - [ ] **Step 5: `src/driver.cpp`.** Before `emit_and_link`:
 
