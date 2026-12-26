@@ -1,0 +1,12 @@
+// sound, a module only a top-level #if's branch imports, and echo, which
+// sound imports, have #ifs of their own that read settings' names (issue
+// #442, spec 4.9): settings is read outside every #if too, here, so they may.
+#import "Basic";
+#import "settings";
+
+#if OS == OS { #import "sound"; }
+
+main :: () {
+    play();
+    print("main: {}\n", CHANNELS);
+}

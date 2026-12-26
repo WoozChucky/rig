@@ -1,0 +1,6 @@
+// settings, a module of tests/run's project: what the #ifs of sound and echo
+// read, for if_in_a_branchs_module.rig.
+VERBOSE :: true;
+Sample :: u16;
+Frame :: struct (T: Type) { left: T; right: T; }
+CHANNELS :: size_of(Frame(Sample)) / size_of(Sample);
