@@ -200,9 +200,10 @@ static s32 declare(Names *n, Ast *decl, Name_Kind kind) {
 // The declaration of the index `decl` stands for (declare: the one at its
 // name's place); -1 for a node that declares no name. One no walk met (a
 // case's it, which no child holds, in an instance's body; the guessed it
-// of a switch with no type to go by) is recorded as it's first reached,
-// when its name is written at its place or it is a variable, which may be
-// an implicit it.
+// of a switch with no type to go by; the p of `P *p = null;`, C's way,
+// which checker.cpp's check_statement makes) is recorded as it's first
+// reached, when its name is written at its place or it is a variable, which
+// may be an implicit it.
 static s32 declaration_of(Names *n, Ast *decl) {
     Position at;
     String name = declared_name(n, decl, &at);

@@ -5270,14 +5270,16 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
 // The values of a literal of struct type t (its type written, T.{...}, or
 // met, .{...}), each meeting the field it goes to (Ast_Literal.fields). In
 // order, there may be fewer than the fields, never more: "'Vec2' has 2
-// fields, but this literal gives 3", at the literal; and a union's
-// literal names its member (spec 3.19): one in order is "a union's literal
-// names its one member, as in Value.{f = 1.5}", at the literal, whose
-// values then go nowhere. By name, as place_named_values puts them. The
-// fields not given are zeroed (lowering): Value.{} is a union's zero. After
-// any of these, a value with no field to go to is still checked for its own
-// mistakes (check_stray_value). A late field's type is made before its
-// value meets it, if it isn't yet (check_late_field).
+// fields, but this literal gives 3", at the literal (a field declared twice
+// may be given two, the second going nowhere: which is meant isn't known, and
+// its mistake was said where it's declared); and a union's literal names its
+// member (spec 3.19): one in order is "a union's literal names its one member,
+// as in Value.{f = 1.5}", at the literal, whose values then go nowhere. By
+// name, as place_named_values puts them. The fields not given are zeroed
+// (lowering): Value.{} is a union's zero. After any of these, a value with no
+// field to go to is still checked for its own mistakes (check_stray_value). A
+// late field's type is made before its value meets it, if it isn't yet
+// (check_late_field).
 //
 // A tagged union's literal (spec 3.20) gives exactly one member, by name,
 // which it holds: Shape.{circle = c}. In order, and with no value at all,
@@ -5289,6 +5291,12 @@ static void check_literal_values(Checker *c, Ast_Literal *literal, Type *t) {
     if (!check_layout(c, t)) return;  // its fields aren't known: said already
     literal->fields.count = 0;
     if (!literal->names.count) {
+        // The second field of a name isn't kept (checker.cpp's lay_out, its
+        // Ast_Field.index -1): more values than the fields kept are in the
+        // order the fields were written.
+        s64 written = t->decl ? t->decl->fields.count : t->fields.count;
+        bool as_written = written > t->fields.count && literal->values.count > t->fields.count;
+        s64 n = as_written ? written : t->fields.count;
         bool fits = true;
         if (t->is_tagged) {
             ast_error(c->diag, literal,
@@ -5297,14 +5305,15 @@ static void check_literal_values(Checker *c, Ast_Literal *literal, Type *t) {
         } else if (t->is_union && literal->values.count) {
             ast_error(c->diag, literal, "a union's literal names its one member, as in Value.{f = 1.5}");
             fits = false;
-        } else if (literal->values.count > t->fields.count) {
-            s64 n = t->fields.count;
+        } else if (literal->values.count > n) {
             ast_error(c->diag, literal, "'" STR_FMT "' has %lld field%s, but this literal gives %lld",
                       STR_ARG(type_name(c->arena, t)), (long long)n, n == 1 ? "" : "s",
                       (long long)literal->values.count);
             fits = false;
         }
-        for (s64 i = 0; i < literal->values.count; i++) array_add(&literal->fields, fits ? (s32)i : -1);
+        for (s64 i = 0; i < literal->values.count; i++) {
+            array_add(&literal->fields, !fits ? -1 : as_written ? t->decl->fields[i]->index : (s32)i);
+        }
     } else {
         place_named_values(c, literal, t);
     }

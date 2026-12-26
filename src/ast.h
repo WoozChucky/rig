@@ -298,12 +298,14 @@ struct Ast_Library;
 // started with, where the tokens look like a declaration of it (`greet :`,
 // `greet () {`, `greet :=`, `#greet ::`: parser.cpp's broken_entry), or one
 // of several names written there, each with an entry (`Box x :: struct {`:
-// only_names_before), and empty otherwise. A syntax error in a body gives up
-// only its statement (an Ast_Error, or a declaration whose value is one), or
-// a switch case's value, and the procedure is kept whole, marked
-// syntax_error: its signature and the rest of its body are checked, but it
-// never runs while compiling. A body never closed keeps its procedure, marked
-// the same way, its body ending where the top level resumes.
+// only_names_before; `struct Box {`: after_words; `typedef struct { } Box;`),
+// and empty otherwise. A syntax error in a body gives up only its statement
+// (an Ast_Error, or a declaration whose value is one), or a switch case's
+// value, and the procedure is kept whole, marked syntax_error: its signature
+// and the rest of its body are checked, but it never runs while compiling. A
+// body never closed keeps its procedure, marked the same way, its body ending
+// where the top level resumes; and so does one a declaration in column 1 was
+// pasted into, its body going on after it.
 //
 // Ast.type is the procedure's type, a TYPE_PROC, once its signature is
 // checked, variadic for one whose last parameter is a '..T' (spec 3.15):
@@ -352,15 +354,17 @@ struct Ast_Proc : Ast {
                                 // but Preload's __runtime_error, each call of which is a panic
     Position compiler_pos;      // where that #compiler is written
     bool is_broken;             // the parser gave up on it
-    bool is_guess;              // broken, its name one of those written there (`Box x :: struct`), so
-                                // it gives way to an import's (checker.cpp's check_top_level_name)
+    bool is_guess;              // broken, its name one of those written there (`Box x :: struct`,
+                                // `struct Box {`), so it gives way to an import's (checker.cpp's
+                                // check_top_level_name)
     bool might_declare;         // broken, its name maybe a stray word before a block of declarations
                                 // (`module {`), so one of any name, main too, may be lost with it
     bool syntax_error;          // a statement of its body failed to parse, its error said: an Ast_Error,
                                 // or a declaration or a switch's case whose value is one (parser.cpp's
                                 // parse_body, recover_statement and recover_case_value); or a block of
                                 // it was never closed, ending it where the top level resumes
-                                // (end_never_closed), which may leave no Ast_Error in it: it isn't said
+                                // (end_never_closed), or a declaration in column 1 was pasted into it
+                                // (pasted_in_body), which may leave no Ast_Error in it: it isn't said
                                 // to be missing a return, and it has errors (had_errors), so it never
                                 // runs while compiling, and a generic one makes no instance
                                 // (check_generic.cpp's check_instance)
@@ -558,10 +562,10 @@ struct Ast_Var : Ast {
     bool is_case_member;    // a tagged union's switch's it (spec 3.20): the member in the union itself,
                             // read-only (is_iterator) when the switched expression is no place
     bool is_guess;          // a name only guessed: one a statement that failed to parse declares
-                            // (parser.cpp's recover_statement), or the it each case of a switch
-                            // with no type to go by declares (checker.cpp's check_switch): a
-                            // declaration of the name in its block, before or after it, wins
-                            // silently (checker.cpp's declare)
+                            // (parser.cpp's recover_statement), the it each case of a switch with
+                            // no type to go by declares (checker.cpp's check_switch), or the p of
+                            // `P *p = null;`, C's way (check_statement there): a declaration of
+                            // the name in its block, before or after it, wins silently (declare)
     Ast_Resolve resolve;    // a global's: how far the checker has got with it
     s32 levels;             // the deepest levels of its type and value (MAX_DEPTH): a global
                             // or a constant they need starts a level below
@@ -1277,10 +1281,11 @@ struct Ast_Error : Ast {
                                  // innermost when several; null for none. Never checked nor walked:
                                  // the statement's one error is said already
     Array<Ast_Var *> declares;   // a statement that isn't a declaration's shape: the names among its
-                                 // tokens that it would have declared (`defer x := 1;` x, `count int
-                                 // = 5;` count), each an Ast_Var with no type, a guess, declared
-                                 // where the statement is; a header's, in its block, and in an
-                                 // if's else parts after it
+                                 // tokens that it would have declared (`defer x := 1;` x, `i 0;` i),
+                                 // or each of one written as in C (`count int = 5;` count and int),
+                                 // each an Ast_Var with no type, a guess, declared where the
+                                 // statement is; a header's, in its block, and in an if's else parts
+                                 // after it
     bool might_declare;          // it starts with #if, or its keyword, an #if maybe (but not a for's,
                                  // a switch's or a push_context's), is missing (`OS == .WINDOWS {`),
                                  // whose branches might have declared any name; or a declaration's

@@ -20583,6 +20583,24 @@ TEST(a_guessed_name_gives_way_to_an_imports) {
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\"; #scope_file\nTable t :: 5;\nmain :: () { x: Table; y: bool = x.n; }\n"),
               errors);
+    // So is each word of a declaration written as in C, and a type's name with
+    // its parameters before the '::' (issue #427).
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nstruct Table { }\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "main.rig:2:1: expected identifier, found 'struct'\n"
+              "main.rig:3:34: a value of type 'int' doesn't convert to 'bool' implicitly\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nint Table = 5;\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "main.rig:2:5: expected '::', found identifier 'Table'\n"
+              "main.rig:3:34: a value of type 'int' doesn't convert to 'bool' implicitly\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nTable (T: Type) :: struct { a: T; }\n"
+                           "main :: () { x: Table; y: bool = x.n; }\n"),
+              "main.rig:2:7: expected '::', found '('\n"
+              "main.rig:3:34: a value of type 'int' doesn't convert to 'bool' implicitly\n");
+    // But not a procedure's without its '::', which is what was meant.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nTable (a: string) {\n}\nmain :: () { Table(\"a\"); }\n"),
+              "main.rig:2:7: expected '::', found '('\n");
     CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
                         str("#scope_file\nBox x :: 5;\n#scope_export\nBag y :: 5;\nf :: (b: Box) {}\n")));
     CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\nmain :: () { b: Bag; c: Box; }\n"),
@@ -22647,5 +22665,119 @@ TEST(no_compile_time_code_modify_procedure_unknown) {
                        "main :: () { x := pick(1); y := x + 1; }\n";
     CHECK_STR(check_without_compile_time_code(&a, text), "");
     CHECK_STR(check_with_preload(&a, text), "2:19: 'pick' refused T = int: never\n");
+    arena_free(&a);
+}
+
+TEST(a_name_declared_twice_is_one_error) {
+    // What follows from a field or a member declared twice says nothing
+    // (issue #431): a literal may give a value for each written, the second's
+    // going nowhere; one for each kept; or go by name, the first's.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "S :: struct { a: int; b: string; a: string; c: int; }\n"
+                           "main :: () { s := S.{1, \"b\", \"a\", 2}; t := S.{1, \"b\", 2}; u := S.{c = 1, a = 2}; }\n"),
+              "1:34: 'a' is already declared at test.rig:1:15\n");
+    // A real mistake in one is still said, by the fields kept when there's a
+    // value for each.
+    CHECK_STR(check_source(&a,
+                           "S :: struct { a: int; b: string; a: string; c: int; }\n"
+                           "main :: () { s := S.{\"a\", \"b\", nope, \"c\"}; t := S.{\"a\"}; u := S.{1, \"b\", \"a\", 2, 3}; "
+                           "v := S.{1, \"b\", \"x\"}; }\n"),
+              "1:34: 'a' is already declared at test.rig:1:15\n"
+              "2:22: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "2:32: unknown identifier 'nope'\n"
+              "2:38: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "2:52: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "2:63: 'S' has 4 fields, but this literal gives 5\n"
+              "2:102: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    // In a generic struct, an anonymous member and a nested literal.
+    CHECK_STR(check_source(&a,
+                           "G :: struct (T: Type) { a: T; a: T; b: T; }\n"
+                           "O :: struct { g: G(int); struct { x: int; x: int; }; }\n"
+                           "main :: () { g := G(int).{1, 2, 3}; o := O.{.{1, 2, 3}, .{4, 5}}; }\n"),
+              "1:31: 'a' is already declared at test.rig:1:25\n"
+              "2:43: 'x' is already declared at test.rig:2:35\n");
+    // An enum's second is no value a #complete switch lacks.
+    CHECK_STR(check_source(&a,
+                           "E :: enum { A; B; A; C; }\n"
+                           "main :: () { e := E.A; if #complete e == { case .A; case .B; } }\n"),
+              "1:19: 'A' is already declared at test.rig:1:13\n"
+              "2:27: this switch is #complete, but 'E.C' has no case\n");
+    arena_free(&a);
+}
+
+TEST(a_type_declared_as_in_c_in_a_body_is_one_error) {
+    // Each word of a declaration written as in C is declared in a body too,
+    // and a use of one as a type says nothing more (issue #427). A variable
+    // declared as one is still no type.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "main :: () {\n    struct P { int a; };\n    p: P;\n    q: *P;\n    r := P.{1};\n"
+                           "    p.a = 1;\n    n: int;\n    m: n;\n}\n"),
+              "2:5: expected an expression, found 'struct'\n8:8: 'n' is not a type\n");
+    CHECK_STR(check_source(&a, "main :: () {\n    n: int = ;\n    m: n;\n}\n"),
+              "2:14: expected an expression, found ';'\n3:8: 'n' is not a type\n");
+    CHECK_STR(check_source(&a, "main :: () { typedef int Num; y: Num; y = 1; z := cast(Num) 2; }\n"),
+              "1:22: expected ';', found identifier 'int'\n");
+    CHECK_STR(check_source(&a, "main :: () { enum E { A, B }; e: E; f: [2]E; }\n"),
+              "1:14: expected an expression, found 'enum'\n");
+    arena_free(&a);
+}
+
+TEST(a_pointer_declared_as_in_c_is_one_error) {
+    // `P *p = e;` is read as a product: P, a type, is the mistake, and p is
+    // declared (issue #427). A product of values is as before.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "P :: struct { x: int; }\n"
+                           "main :: () { P *p = null; p.x = 1; int **n; n = 2; p = \"a\" + 1; }\n"),
+              "2:14: 'P' is a type, not a value\n2:36: 'int' is a type, not a value\n"
+              "2:60: '+' needs numbers, not 'string'\n");
+    CHECK_STR(check_source(&a, "main :: () { a := 1; a * b; a * c = 2; b = 1; }\n"),
+              "1:26: unknown identifier 'b'\n1:33: unknown identifier 'c'\n1:40: unknown identifier 'b'\n");
+    // Its value is checked, and p, a guess, gives way to a declaration, after
+    // it or, one visible there, before it.
+    CHECK_STR(check_source(&a,
+                           "P :: struct { x: int; }\n"
+                           "main :: () { P *p = nope; p := 1; q: string = p; "
+                           "if p > 0 { P *p = null; r: string = p; } }\n"),
+              "2:14: 'P' is a type, not a value\n2:21: unknown identifier 'nope'\n"
+              "2:47: a value of type 'int' doesn't convert to 'string' implicitly\n"
+              "2:61: 'P' is a type, not a value\n"
+              "2:86: a value of type 'int' doesn't convert to 'string' implicitly\n");
+    // But not a compound assignment's, nor one of several targets.
+    CHECK_STR(check_source(&a, "P :: struct { x: int; }\nmain :: () { P *p += 1; p = 1; }\n"),
+              "2:14: 'P' is a type, not a value\n2:17: unknown identifier 'p'\n2:25: unknown identifier 'p'\n");
+    CHECK_STR(check_source(&a, "P :: struct { x: int; }\nmain :: () { P *p, q = 1; p = 1; }\n"),
+              "2:14: 'P' is a type, not a value\n2:17: unknown identifier 'p'\n2:20: unknown identifier 'q'\n"
+              "2:24: only a call can give several values, as in q, r := divmod(7, 2);\n"
+              "2:27: unknown identifier 'p'\n");
+    // Nor one of a '-', which no C declaration has before its name.
+    CHECK_STR(check_source(&a, "P :: struct { x: int; }\nmain :: () { P * -r; r = 1; }\n"),
+              "2:14: 'P' is a type, not a value\n2:19: unknown identifier 'r'\n2:22: unknown identifier 'r'\n");
+    // Of a type whose own declaration failed, p is said to be unknown there
+    // alone.
+    CHECK_STR(check_source(&a, "struct P { x: int; }\nmain :: () { P *p = null; p.x = 1; P **q; q = p; }\n"),
+              "1:1: expected identifier, found 'struct'\n2:17: unknown identifier 'p'\n2:40: unknown identifier 'q'\n");
+    CHECK_STR(check_source(&a, "P :: struct { x y; }\nmain :: () { P *p = null; p.x = 1; }\n"),
+              "1:17: expected ':', found identifier 'y'\n2:17: unknown identifier 'p'\n");
+    // A built-in type is one after a C declaration of it too, in a body or at
+    // the top level.
+    CHECK_STR(check_source(&a, "main :: () { int count = 5; int *p = null; p = null; count = 1; x := int; }\n"),
+              "1:18: expected ';', found identifier 'count'\n1:29: 'int' is a type, not a value\n"
+              "1:70: 'int' is a type, not a value\n");
+    CHECK_STR(check_source(&a, "int counter = 5;\nmain :: () { int *p = null; p = null; counter = 1; }\n"),
+              "1:5: expected '::', found identifier 'counter'\n2:14: 'int' is a type, not a value\n");
+    CHECK_STR(check_source(&a,
+                           "P :: struct { x: int; }\n"
+                           "f :: (t: $T) { P *p = null; p.x = 1; }\nmain :: () { f(1); }\n"),
+              "2:19: unknown identifier 'p'\n");
+    CHECK_STR(check_source(&a, "P :: struct { x: int; }\nf :: (t: $T) { P *p; p.x = 1; }\nmain :: () { f(1); }\n"),
+              "2:19: unknown identifier 'p'\n");
+    // In a #modify block, where a type is a value.
+    CHECK_STR(check_source(&a,
+                           "f :: (a: $T) -> T #modify { int *p = null; return p == null; } { return a; }\n"
+                           "main :: () { x := f(1); }\n"),
+              "1:29: 'int' is a type, not a value\n");
     arena_free(&a);
 }

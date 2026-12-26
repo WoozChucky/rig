@@ -1,0 +1,39 @@
+tests/errors/recovery_c_and_pasted.rig:4:1: error: expected identifier, found 'struct'
+    struct Box { n: int; }
+    ^
+tests/errors/recovery_c_and_pasted.rig:5:5: error: expected '::', found identifier 'counter'
+    int counter = 5;
+        ^
+tests/errors/recovery_c_and_pasted.rig:6:5: error: expected '::', found identifier 'twice'
+    int twice(int a) { return a; }
+        ^
+tests/errors/recovery_c_and_pasted.rig:7:6: error: expected '::', found '('
+    Pair (T: Type) :: struct { a: T; b: T; }
+         ^
+tests/errors/recovery_c_and_pasted.rig:9:35: error: 'x' is already declared at tests/errors/recovery_c_and_pasted.rig:9:19
+    Point :: struct { x: int; y: int; x: int; }
+                                      ^
+tests/errors/recovery_c_and_pasted.rig:13:7: error: expected ':', found '::'
+    LIMIT :: 4;
+          ^
+tests/errors/recovery_c_and_pasted.rig:19:15: error: expected ';', found identifier 'int'
+            const int step = 2;
+                  ^
+tests/errors/recovery_c_and_pasted.rig:20:9: error: 'Point' is a type, not a value
+            Point *p = null;
+            ^
+tests/errors/recovery_c_and_pasted.rig:21:1: error: expected '}', found identifier 'pasted'
+    pasted :: () -> int {
+    ^
+tests/errors/recovery_c_and_pasted.rig:22:12: error: a value of type 'string' doesn't convert to 'int' implicitly
+        return "checked";
+               ^
+tests/errors/recovery_c_and_pasted.rig:25:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            a: int = "checked";
+                     ^
+tests/errors/recovery_c_and_pasted.rig:27:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        c: int = "checked";
+                 ^
+tests/errors/recovery_c_and_pasted.rig:37:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        d: int = "checked";
+                 ^

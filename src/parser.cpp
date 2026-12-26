@@ -21,9 +21,19 @@
 // else parts with it. When only stray tokens came before a declaration on the
 // same line (`*greet :: () {}`), it resumes at that declaration instead,
 // without an entry, unless they were only names, which each keep one (`Box x
-// :: struct {`, only_names_before).
+// :: struct {`, only_names_before). A declaration written as in C, C++, Go or
+// Rust keeps each of its words so (after_words), and declarations pasted in
+// column 1 into a body or a type that is closed after all are read on their
+// own (pasted_in_body, closed_type_end).
 
 #include "parser.h"
+
+// The declarations in column 1 pasted into one body or type (Parser.pasted):
+// the first token of the first, and the token after the last.
+struct Pasted {
+    s64 from;
+    s64 end;
+};
 
 struct Parser {
     Array<Token> tokens;
@@ -44,13 +54,17 @@ struct Parser {
                                 // branches around the body (body_blocks, reach_in_body)
     s32 anonymous;              // the anonymous members' braces open around the next token
                                 // (parse_members, spec 3.19)
-    // After a body or a struct's braces found never closed: the token where
-    // the top level resumes (parse_block_rest, parse_members), or -1.
+    // After a body or a struct's braces found never closed, or a constant or
+    // a global in column 1 among a struct's indented fields (pasted_field):
+    // the token where the top level resumes (parse_block_rest,
+    // parse_members), or -1.
     s64 resume;
     // The token the top level last resumed at after one (p->resume), or
     // after the skipping past a declaration's error, when it may still be
-    // in that declaration (parse_top_level_declaration), or -1: an #if
-    // there isn't checked for a '}' too many (parse_if_directive).
+    // in that declaration (read_top_level_declaration), or began one of the
+    // declarations pasted into a body or a type at (p->pasted,
+    // parse_top_level_declaration), or -1: an #if there isn't checked for a
+    // '}' too many (parse_if_directive).
     s64 resumed_at;
     s64 declaration;  // the token the top-level declaration being read began at
     // Whether a #load named no file the parser could keep, so the program
@@ -86,9 +100,10 @@ struct Parser {
     // starts public (parse_top_level_declaration).
     Visibility visibility;
     // How many statements of bodies and switches' case values failed and
-    // were recovered so far (recover_statement, recover_case_value), and
-    // blocks and switches found never closed (end_never_closed): a body
-    // read while it went up has a syntax error (parse_body,
+    // were recovered so far (recover_statement, recover_case_value),
+    // blocks and switches found never closed (end_never_closed), and
+    // declarations found pasted into a body (pasted_in_body): a body read
+    // while it went up has a syntax error (parse_body,
     // Ast_Proc.syntax_error).
     s64 recovered;
     // The first token of the statement of a body being read, or of a
@@ -194,11 +209,15 @@ struct Parser {
     // only the top level has close; null until asked for
     // (closes_before_declaration).
     s32 *closes_before;
-    // The '}' of the type the next declaration, in column 1, was written in,
-    // when that ended there (closed_type_end): the rest of it, up to that
-    // '}', is passed over after that declaration
-    // (parse_top_level_declaration). -1 for none.
-    s64 type_end;
+    // The declarations in column 1 pasted into the bodies and types that are
+    // closed after all (pasted_in_body, closed_type_end), not all read yet,
+    // in source order: they're read after the declaration they're in
+    // (parse_top_level_declaration). And whether they're being read.
+    Array<Pasted> pasted;
+    bool reading_pasted;
+    // How far the last search for the end of such declarations got: every one
+    // before this token was found to end (after_pasted).
+    s64 scanned;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -1512,6 +1531,10 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
 static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 close, bool brace_missing);
 static Ast *recover_case_value(Parser *p, s64 start);
 static void end_never_closed(Parser *p);
+static bool pasted_in_body(Parser *p);
+static s64 closed_type_end(Parser *p, s64 start, s64 *pasted_end);
+static s64 after_words(Parser *p, s64 start);
+static bool starts_foreign_declaration(Parser *p);
 static bool begins_line(Parser *p, s64 i);
 static s32 line_column(Parser *p, s64 i);
 static bool ends_in_comment(Parser *p, s64 i);
@@ -2625,7 +2648,8 @@ static bool else_after_missing_close(Parser *p) {
 // struct's fields or an enum's members whose '}' is missing, nor one the
 // skipping after a declaration's error resumed at where the declaration
 // failed, inside braces it left open, or after the declaration ran over
-// lines (p->resumed_at), as the '}' its lines lead to may be theirs. When
+// lines, nor one pasted into a body or a type closed further on
+// (p->resumed_at), as the '}' its lines lead to may be theirs. When
 // lines right of the #if's column follow the chain up to a '}' beginning a
 // line at that column, and the '}'s after that one, after lines still those
 // branches', close the branches around the #if, it's said at the '}' too
@@ -2647,9 +2671,10 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
     // column may be unindented, as C's #ifdef is written, and then the '}'
     // the indented lines after it lead to is the branch's around it. Nor
     // is one in column 1 that ended a body, a struct's fields or an enum's
-    // members whose '}' is missing, or one the skipping after a
-    // declaration's error resumed at while it may still be in that
-    // declaration (p->resumed_at): the '}' its lines lead to may be theirs.
+    // members whose '}' is missing, one the skipping after a declaration's
+    // error resumed at while it may still be in that declaration, or one
+    // pasted into a body or a type closed further on (p->resumed_at): the
+    // '}' its lines lead to may be theirs.
     s32 column = top_level ? line_column(p, first_at) : 0;
     bool check_closed = top_level && column > p->branch_column && first_at != p->resumed_at;
     Ast_If_Directive *first = nullptr;
@@ -3225,7 +3250,9 @@ static void report_misplaced_loads(Parser *p, Array<Token *> *loads) {
 // so they're dropped from the block. Without such a run, it's reported at
 // the end itself, where the top level resumes. A local that wasn't
 // indented, followed by any other statement, starts no run, so only the
-// declarations next to the end are taken.
+// declarations next to the end are taken. But when the body is closed after
+// all, they were pasted into it: the same is said, and the block goes on
+// after them (pasted_in_body).
 //
 // The block ends there, with no '}' read, and is kept with the statements
 // before it, as is every block it's in, each ending there too, up to the
@@ -3638,6 +3665,9 @@ static bool ends_c_do(Parser *p, s64 i) {
 // switch's, or that of a header block_without_brace knows no block of: any
 // other's block is read.
 //
+// Declarations in column 1 pasted into a block of it that was read before it
+// failed (p->pasted) are no part of it: they're passed over.
+//
 // None of them ends it at `start`, so at least one token is skipped and
 // the body always moves on. The file a #load or an #import skipped names
 // isn't loaded, so the program lacks it (p->lost_a_file), as after the top
@@ -3658,8 +3688,12 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
     s64 outer = 0;          // the braces it opened before `failed`
     bool else_arm = false;  // an else came after a branch, and its block's '{' not yet
     s64 else_brace = -1;    // that '{', when that header goes on over lines (wrapped_header_brace)
+    // What was pasted into a block of it, if anything, was set aside last: a
+    // body is closed only with nothing more pasted into it (closed_from).
+    Pasted pasted = p->pasted.count ? p->pasted[p->pasted.count - 1] : Pasted{-1, -1};
     s64 i = start;
     for (;; i++) {
+        if (i == pasted.from) i = pasted.end;
         Token *t = &p->tokens[i];
         if (missing && i == failed) open = {1, 0, 0, 0};  // the '{' it lacks
         if (i == failed) outer = open.braces;
@@ -3722,6 +3756,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
             }
         }
         count_open_token(p, &open, i);
+        note_lost_load(p, t);
         if (t->kind == TOKEN_LBRACE) opened = true;
         if (t->kind == TOKEN_SEMICOLON && i >= failed && !branches &&
             (open.braces <= 0 || ends_in_literal(p, i, first, &open)) &&
@@ -3730,7 +3765,6 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
             break;
         }
     }
-    for (s64 k = start; k < i; k++) note_lost_load(p, &p->tokens[k]);
     return i;
 }
 
@@ -3844,13 +3878,13 @@ static bool lacks_colons(Parser *p, s64 i, s64 failed) {
 // - anything else: the error itself, an Ast_Error with the names the
 //   statement would have declared (declare_names); the names it starts
 //   with when a value or a type follows them, a declaration whose ':=' or
-//   ':' was forgotten (lacks_colons: `count int = 5;`, declared C's way, as
-//   the top level keeps such a name, looks_declared, or `ok true;`); the
-//   names of a list one is missing from before a ':=' or a ':'; and
-//   might_declare when a name is missing so (`a, , c := f();`, `:= 5;`),
-//   or it starts with #if, whose branches might have declared anything, or
-//   is a header whose keyword, an #if maybe (p->directive_missing), was
-//   forgotten.
+//   ':' was forgotten (lacks_colons: `i 0;`, `ok true;`); each word of one
+//   written C's way, as the top level keeps them (after_words: `count int =
+//   5;`, `const int n = 5;`); the names of a list one is missing from before
+//   a ':=' or a ':'; and might_declare when a name is missing so (`a, , c :=
+//   f();`, `:= 5;`), or it starts with #if, whose branches might have declared
+//   anything, or is a header whose keyword, an #if maybe
+//   (p->directive_missing), was forgotten.
 // A name declared so has no type but the one written, and a value with no
 // type is accepted silently by every use, as after any error, so nothing
 // the broken statement caused is reported. The expression read before the
@@ -3943,9 +3977,15 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case, s32 close) {
         }
         error->might_declare = true;
     }
-    // Names, one or a list, and then a value or a type where the statement
-    // failed: a declaration with its ':=' or ':' forgotten (`count int =
-    // 5;`, `i 0;`, `ok true;`, `a, b f();`, `names [..]string;`).
+    // Words, as a declaration written C's way begins (after_words); or names,
+    // one or a list, and then a value or a type where the statement failed: a
+    // declaration with its ':=' or ':' forgotten (`i 0;`, `ok true;`, `a, b
+    // f();`, `names [..]string;`). The words are added as they come, not by
+    // add_declared, which would read a long list again for each.
+    s64 words = after_words(p, start);
+    for (s64 i = start; i < words && failed <= words; i++) {
+        if (p->tokens[i].kind == TOKEN_IDENT) array_add(&error->declares, guessed_var(p, &p->tokens[i]));
+    }
     s64 names = start;
     while (p->tokens[names].kind == TOKEN_IDENT && p->tokens[names + 1].kind == TOKEN_COMMA) names += 2;
     if (p->tokens[names].kind == TOKEN_IDENT && failed > names && lacks_colons(p, names + 1, failed)) {
@@ -4096,6 +4136,10 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
                 withdraw_since(p->diag, run_said);
                 p->lost_a_file = run_lost_a_file;
                 p->lost_own_file = run_lost_own_file;
+            }
+            if (pasted_in_body(p)) {
+                run = -1;
+                continue;
             }
             end_never_closed(p);
             return;
@@ -4256,8 +4300,9 @@ static bool never_closed(Parser *p, s64 i) {
 // (parse_modify) or a top-level #run { }'s (parse_run). It knows its
 // procedure (Ast_Block.proc), and the procedure the levels it reaches
 // (Ast_Proc.body_levels) and whether a statement of it or a switch's case
-// value in it failed, which was given up and the body kept, or a block of
-// it was never closed, which ends it where the top level resumes
+// value in it failed, which was given up and the body kept, a block of it
+// was never closed, which ends it where the top level resumes, or a
+// declaration in column 1 was pasted into it, after which it goes on
 // (Ast_Proc.syntax_error): such a procedure never runs while compiling.
 // Its blocks are read knowing whether nothing in the file closes its '{'
 // (p->short_body, parse_statements). Null when the body isn't there, its
@@ -5160,6 +5205,24 @@ static Braced_Next braced_next(Parser *p, const char *among, s64 *first_load, Ar
     return BRACED_ITEM;
 }
 
+// After a field of `s` that began at token `start` failed, its error said: a
+// constant or a global in column 1, when the fields before it aren't there,
+// is the top level's, pasted there or after the '}' forgotten, and the top
+// level resumes at it (p->resume). But not when the '}' comes and nothing
+// tells that it's the type's (closed_type_end). Always false, for the caller
+// to return.
+static bool pasted_field(Parser *p, Ast_Struct *s, s64 start) {
+    if (p->tokens[start].pos.col > 1 || !s->fields.count || s->fields[0]->start.col == 1) return false;
+    s64 failed = p->next;
+    p->next = start;
+    s64 pasted_end;
+    if (closes_to_come(p) < p->branches + p->anonymous + 1 || closed_type_end(p, p->declaration, &pasted_end) >= 0) {
+        p->resume = start;
+    }
+    p->next = failed;
+    return false;
+}
+
 // members = '{' {member} '}'
 // member  = ['using'] IDENT ':' type ';' | ('struct' | 'union') members ';'
 //
@@ -5194,7 +5257,9 @@ static Braced_Next braced_next(Parser *p, const char *among, s64 *first_load, Ar
 // a load not in column 1 or an #if that's among them follows it, or the '}'
 // closes. Fields in column 1 aren't read again as globals, as a body's
 // would be: a field is written as a global is, so nothing tells a forgotten
-// '}' before a global from a field that wasn't indented.
+// '}' before a global from a field that wasn't indented. But a constant, or
+// a global with a value, is no field, and in column 1 after indented fields
+// it's the top level's, which resumes at it (pasted_field).
 //
 // 'union' or 'struct' where a field's name goes starts an anonymous
 // member: an Ast_Field with no name, at the keyword, whose `anonymous` is
@@ -5288,14 +5353,19 @@ static bool parse_members(Parser *p, Ast_Struct *s) {
             error_expected(p, members ? "a member's name" : "a field's name");
             return false;
         }
+        s64 start = p->next;
         advance(p);
-        if (!expect(p, TOKEN_COLON)) return false;
+        if (!expect(p, TOKEN_COLON)) {
+            Token_Kind after = peek(p)->kind;
+            return (after == TOKEN_COLON_COLON || after == TOKEN_COLON_EQUAL) && pasted_field(p, s, start);
+        }
         Ast_Field *field = ast_new<Ast_Field>(p->arena, AST_FIELD, field_name->pos);
         field->start = first->pos;
         field->name = field_name->text;
         field->is_using = is_using;
         field->type_expr = parse_whole_type(p);
-        if (!field->type_expr || !expect(p, TOKEN_SEMICOLON)) return false;
+        if (!field->type_expr) return false;
+        if (!expect(p, TOKEN_SEMICOLON)) return peek(p)->kind == TOKEN_EQUAL && pasted_field(p, s, start);
         finish(p, field);
         array_add(&s->fields, field);
     }
@@ -6031,7 +6101,8 @@ static bool load_resumes_here(Parser *p) {
 // body) and a parameter list over two lines (`n: s32` starting the second)
 // look like one too. A call's or a value's parentheses left open don't count
 // (see count_open): `counter : int = f(1` or `puts("a"` in a body, then a
-// global, keeps the global.
+// global, keeps the global. A declaration written as in C, in column 1, is
+// taken where a global is (starts_foreign_declaration).
 //
 // A #load passed over (inside a body given up, or later on a line) isn't
 // reported: the error before it is the one mistake. But the file it names
@@ -6057,7 +6128,7 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
     if (p->next > start &&
         (if_in_column_1(p) || starts_declaration(p) || closes_branch(p, depth) ||
          (outside && (in_column_1 || starts_load(p) || starts_run(p) || starts_if(p) || starts_scope(p))) ||
-         (outside && parens <= 0 && starts_global(p)))) {
+         (outside && parens <= 0 && (starts_global(p) || starts_foreign_declaration(p))))) {
         return;
     }
     bool in_if = is_directive(&p->tokens[start], "if");
@@ -6074,7 +6145,10 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
               (!in_if || closes_to_come(p) < p->branches + depth)))) {
             return;
         }
-        if (!first && starts_line && depth <= 0 && parens <= 0 && starts_global(p)) return;
+        if (!first && starts_line && depth <= 0 && parens <= 0 &&
+            (starts_global(p) || starts_foreign_declaration(p))) {
+            return;
+        }
         if (!first && depth <= 0 && (starts_load(p) || starts_run(p) || starts_if(p) || starts_scope(p))) return;
         if (!first && closes_branch(p, depth)) return;
         note_lost_load(p, t);
@@ -6162,7 +6236,7 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
 // the declaration declaration_after_stray_tokens found, the '}' of a type
 // given up at an #if among its fields (braced_next), or the token after the
 // '}' of a type that a declaration in column 1 was written in
-// (parse_top_level_declaration). A #load among them isn't reported, as one
+// (read_top_level_declaration). A #load among them isn't reported, as one
 // skip_to_next_declaration passes over isn't, but the file it names isn't
 // loaded either, so the program lacks it (p->lost_a_file), whether token
 // `resume` shares the line or not.
@@ -6253,6 +6327,54 @@ static bool variable_follows(Parser *p, s64 open) {
     return false;
 }
 
+// Where the words end that begin a declaration at token `start` as C, C++, Go
+// and Rust write one (issue #427), its name among them: two or more in a row
+// on a line, names or a type's keywords, with '*'s between them and more names
+// after a ',' (`struct Box {`, `const int *p =`, `type Box struct {`, `int a,
+// b;`, `fn f(`). -1 with none: two words in a row begin no expression, so only
+// a product, `a * b`, looks so too, and no statement or declaration is one.
+static s64 after_words(Parser *p, s64 start) {
+    s64 words = 0;
+    s64 i = start;
+    for (; i == start || !begins_line(p, i); i++) {
+        Token_Kind kind = p->tokens[i].kind;
+        bool keyword = kind == TOKEN_STRUCT || kind == TOKEN_UNION || kind == TOKEN_ENUM || kind == TOKEN_ENUM_FLAGS;
+        if (kind == TOKEN_IDENT || keyword) words++;
+        else if (i == start || (kind == TOKEN_COMMA ? words < 2 : kind != TOKEN_STAR)) break;
+    }
+    return words > 1 ? i : -1;
+}
+
+// Whether the '(' at token `open`, after a name, and its ')' on the same line
+// are followed by a '::', a '{' or a '->': a declaration with its parameters
+// before the '::' (`Box (T: Type) :: struct {`), or with none (`f (a: int)
+// {`).
+static bool parameters_on_line(Parser *p, s64 open) {
+    s64 depth = 0;
+    for (s64 i = open; i == open || !begins_line(p, i); i++) {
+        if (p->tokens[i].kind == TOKEN_EOF) return false;
+        if (p->tokens[i].kind == TOKEN_LPAREN) depth++;
+        if (p->tokens[i].kind != TOKEN_RPAREN || --depth > 0) continue;
+        Token_Kind after = p->tokens[i + 1].kind;
+        return after == TOKEN_COLON_COLON || after == TOKEN_LBRACE || after == TOKEN_ARROW;
+    }
+    return false;
+}
+
+// Whether the next token, in column 1, begins a declaration that isn't
+// written as Rig's (after_words, parameters_on_line), whose words are followed
+// by what only a declaration's are. The recovery resumes at one as at a global
+// (starts_global), so each says its own error and keeps its name.
+static bool starts_foreign_declaration(Parser *p) {
+    if (peek(p)->pos.col != 1) return false;
+    if (peek(p)->kind == TOKEN_IDENT && peek(p, 1)->kind == TOKEN_LPAREN) return parameters_on_line(p, p->next + 1);
+    s64 end = after_words(p, p->next);
+    if (end < 0) return false;
+    Token_Kind after = p->tokens[end].kind;
+    return after_a_name(after) || after == TOKEN_SEMICOLON || after == TOKEN_LBRACE || after == TOKEN_LPAREN ||
+           after == TOKEN_LBRACKET;
+}
+
 // Whether the declaration that failed at token `start`, an identifier,
 // looks like a declaration of that name, mistyped. That is the name
 // followed by:
@@ -6267,7 +6389,8 @@ static bool variable_follows(Parser *p, s64 open) {
 // - '{', the '::' and what follows it forgotten (`Box {`);
 // - a character the lexer refused (perhaps a mistyped '::' too);
 // - '(' with no '::' (`greet () {`, a C habit), when the parentheses are
-//   a signature's, as parameters_follow says, not a call's;
+//   a signature's, as parameters_follow says, not a call's, or a '::', a '{'
+//   or a '->' follows them (`Box (T: Type) :: struct {`, parameters_on_line);
 // - other tokens and then '::' on the same line (`greet * :: () {`), or
 //   what only follows one there, a type's keyword or a '->' (`Box struct
 //   {`, `greet -> int {`), before any '(' or '{', which would begin a
@@ -6288,7 +6411,7 @@ static bool looks_declared(Parser *p, s64 start, bool *might_declare) {
     case TOKEN_IDENT:
     case TOKEN_ERROR: return true;
     case TOKEN_LBRACE: return *might_declare = true;
-    case TOKEN_LPAREN: return parameters_follow(p, start + 1);
+    case TOKEN_LPAREN: return parameters_follow(p, start + 1) || parameters_on_line(p, start + 1);
     default: {
         static const Token_Kind ENDS[] = {TOKEN_COLON_COLON, TOKEN_STRUCT, TOKEN_UNION,
                                           TOKEN_ENUM,        TOKEN_ENUM_FLAGS, TOKEN_ARROW,
@@ -6318,7 +6441,8 @@ static bool looks_declared(Parser *p, s64 start, bool *might_declare) {
 // that operator the declaration might have served say nothing more
 // (checker.cpp's declare_top_level); TOKEN_OPERATOR otherwise.
 // A name followed by another may be a type's (`Table t = 5;`, C's way), so
-// it's only a guess (Ast_Proc.is_guess).
+// it's only a guess (Ast_Proc.is_guess); so is one kept only for what follows
+// its parameters (`Box (T: Type) :: struct {`, parameters_on_line).
 static Ast_Proc *broken_entry(Parser *p, s64 start) {
     Token *first = &p->tokens[start];
     Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, first->pos);
@@ -6331,7 +6455,8 @@ static Ast_Proc *broken_entry(Parser *p, s64 start) {
                      ? looks_declared(p, start, &broken->might_declare)
                      : first->kind == TOKEN_DIRECTIVE && p->tokens[start + 1].kind == TOKEN_COLON_COLON;
     if (named) broken->name = first->text;
-    broken->is_guess = named && p->tokens[start + 1].kind == TOKEN_IDENT;
+    Token_Kind after = p->tokens[start + 1].kind;
+    broken->is_guess = named && (after == TOKEN_IDENT || (after == TOKEN_LPAREN && !parameters_follow(p, start + 1)));
     return broken;
 }
 
@@ -6348,54 +6473,197 @@ static bool only_names_before(Parser *p, s64 start, s64 resume) {
     return i == resume;
 }
 
+// The token after the declaration beginning at token `start`, one after_pasted
+// passes over: its ';' or, one only the top level has or an #if (`braced`), its
+// last '}'. -1 when another line in column 1 but one that starts with a '{' or
+// a '}' comes first, whatever is open there: so a file of declarations never
+// closed is read in time linear in its size. -1 too when the parser may read on
+// past a '}' in it: one with a '(' or a '[' open that began after its '{',
+// whose own '{' is missing (`g(.1, 2});`, statement_end), or the last one, on a
+// later line than `start` and not in column 1, which may be a literal's so (`v
+// := V.1, 2};`) or a block's whose '{' is missing (block_without_brace). `open`
+// is an empty list to use.
+static s64 after_declaration(Parser *p, s64 start, bool braced, Array<s64> *open) {
+    if (is_scope_directive(&p->tokens[start])) return start + 1;
+    // An #if goes on after a '}' when an else follows it, and a generic after
+    // its #modify block's.
+    bool is_if = is_directive(&p->tokens[start], "if");
+    bool modify = false;
+    for (s64 i = start;; i++) {
+        Token *t = &p->tokens[i];
+        bool close = t->kind == TOKEN_RBRACE;
+        if (t->kind == TOKEN_EOF || (i > start && t->pos.col == 1 && t->kind != TOKEN_LBRACE && !close)) return -1;
+        // The '{', '(' or '[' open last.
+        s64 last = open->count ? (*open)[open->count - 1] : -1;
+        bool in_braces = last >= 0 && p->tokens[last].kind == TOKEN_LBRACE;
+        if (t->kind == TOKEN_LBRACE || t->kind == TOKEN_LPAREN || t->kind == TOKEN_LBRACKET) array_add(open, i);
+        if ((t->kind == TOKEN_RPAREN || t->kind == TOKEN_RBRACKET) && last >= 0 && !in_braces) array_pop(open);
+        if (close && !in_braces) return -1;
+        if (close) array_pop(open);
+        if (open->count) continue;
+        modify |= is_directive(t, "modify");
+        if (t->kind == TOKEN_SEMICOLON) return i + 1;
+        if (!close || !braced) continue;
+        if (!modify && !(is_if && p->tokens[i + 1].kind == TOKEN_ELSE)) {
+            return t->pos.col > 1 && t->pos.line != p->tokens[start].pos.line ? -1 : i + 1;
+        }
+        modify = false;
+    }
+}
+
+// The token after the declarations in column 1 that begin at token `from`,
+// one right after another, as they were pasted: those only the top level has
+// (declaration_at), and the globals, constants, loads, runs and #ifs among
+// them (declares_in_column_1). `from` when none begins there. -1 when it isn't
+// known where one of them ends (after_declaration), which is where the search
+// got to (p->scanned); the token returned otherwise.
+static s64 after_pasted(Parser *p, s64 from) {
+    Array<s64> open = {};
+    s64 i = from;
+    while (i >= 0) {
+        bool braced = declaration_at(p, i) || is_directive(&p->tokens[i], "if");  // it may end with its '}'
+        s64 next = p->next;
+        p->next = i;
+        bool declares = p->tokens[i].pos.col == 1 && (braced || declares_in_column_1(p));
+        p->next = next;
+        p->scanned = i;
+        if (!declares) break;
+        i = after_declaration(p, i, braced, &open);
+    }
+    array_free(&open);
+    return i;
+}
+
+// The '}' that closes the declaration beginning at token `start`, `open`
+// braces of which are open before token `from`, when it surely is that one's:
+// no line in column 1 comes before it but one that starts with a brace, and it
+// is in the column `start`'s line begins at. -1 otherwise.
+static s64 closed_from(Parser *p, s64 start, s64 from, s64 open) {
+    for (s64 i = from;; i++) {
+        Token *t = &p->tokens[i];
+        bool brace = t->kind == TOKEN_LBRACE || t->kind == TOKEN_RBRACE;
+        if (t->kind == TOKEN_EOF || (t->pos.col == 1 && !brace)) return -1;
+        if (t->kind == TOKEN_LBRACE) open++;
+        if (t->kind == TOKEN_RBRACE && --open == 0) return t->pos.col == line_column(p, start) ? i : -1;
+    }
+}
+
+// Whether the next token begins declarations in column 1 pasted into a body
+// that is closed after all (issue #428): the '}'s to come close every block
+// open, and the body's is the one closed_from finds after them. "expected
+// '}'" is said at the first, as when the '}' is missing, and they're passed
+// over, for the top level to read after the declaration the body is in
+// (p->pasted); the body goes on after them. But not in one of those itself, nor
+// before where the last search got to (p->scanned): they were set aside
+// already, and the recovery went back to them, or they weren't, and a body
+// among them ran on past its '}'. The body ends there then, and a run of many
+// such bodies is searched once.
+static bool pasted_in_body(Parser *p) {
+    s32 open = p->blocks - p->defers;
+    if (p->reading_pasted || p->next < p->scanned || closes_to_come(p) < open) return false;
+    s64 after = after_pasted(p, p->next);
+    if (after <= p->next || closed_from(p, p->declaration, after, open - p->branches) < 0) return false;
+    if (!reported_at(p, peek(p)->pos)) error_expected(p, token_kind_name(TOKEN_RBRACE));
+    p->recovered++;
+    array_add(&p->pasted, {p->next, after});
+    p->next = after;
+    return true;
+}
+
 // After a struct, a union or an enum, whose declaration begins at token
 // `start`, was ended before the next token, a declaration in column 1, as
 // one never closed is: the '}' that closes it after all (`Box :: struct {`,
 // a procedure pasted in column 1, then `n: int;` and `}`, issue #403), so
 // what is between them is known to be its. -1 when it lacks its '}': the '}'s
-// to come are too few for it and the #ifs' branches around it
-// (closes_to_come), another line in column 1 comes first, or the '}' found
-// isn't in the column `start`'s line begins at. A line that starts with a '{'
-// or a '}' doesn't count, as the declaration's own may. -1 too when a
-// declaration that isn't a field or a member is between them, indented or on
-// the declaration's line: IDENT '::', but for an enum's member with its
-// value, an operator's, or an #if, which may hold some. Passed over, its
-// errors would be hidden and its uses unknown. One inside other braces
-// doesn't count: they may be the pasted declaration's own body, whose
-// constants are its. The search ends at any other line in column 1, whatever
-// is open there, so a file of types never closed is read in time linear in
-// its size.
-static s64 closed_type_end(Parser *p, s64 start) {
-    if (closes_to_come(p) < p->branches + 1) return -1;
-    s32 col = line_column(p, start);
+// to come are too few for it, the anonymous members open in it and the #ifs'
+// branches around it (closes_to_come), or closed_from finds none after what
+// was pasted there (after_pasted), which ends at *pasted_end, with what
+// follows on its last line, a global too. When it isn't known where that
+// ends, only the first is taken as pasted, and read to its end wherever that
+// is, as the rest of the type isn't read. -1 too when a declaration that isn't
+// a field or a member is between them, indented or on that line: IDENT '::',
+// but for an enum's member with its value, an operator's, or an #if, which may
+// hold some. Passed over, its errors would be hidden and its uses unknown.
+static s64 closed_type_end(Parser *p, s64 start, s64 *pasted_end) {
+    s64 open = 0;  // its own brace and its anonymous members'
+    for (s64 i = start; i < p->next; i++) {
+        if (p->tokens[i].kind == TOKEN_LBRACE) open++;
+        if (p->tokens[i].kind == TOKEN_RBRACE) open--;
+    }
+    if (closes_to_come(p) < p->branches + open) return -1;
+    s64 after = after_pasted(p, p->next);
+    if (after < 0) after = p->next + 1;  // the first alone
+    s64 end = after > p->next ? closed_from(p, start, after, open) : -1;
     Token_Kind type = p->tokens[start + 2].kind;  // after IDENT '::'; the type's '{' at least is before the next token
     bool values = type == TOKEN_ENUM || type == TOKEN_ENUM_FLAGS;
     s64 depth = 0;
-    for (s64 i = p->next + 1;; i++) {
+    *pasted_end = after;
+    while (*pasted_end < end && !begins_line(p, *pasted_end)) ++*pasted_end;
+    for (s64 i = after; i < end; i++) {
         Token *t = &p->tokens[i];
-        bool brace = t->kind == TOKEN_LBRACE || t->kind == TOKEN_RBRACE;
-        if (t->kind == TOKEN_EOF || (t->pos.col == 1 && !brace)) return -1;
-        if (depth == 0 && (is_directive(t, "if") || operator_at(p, i))) return -1;
-        if (depth == 0 && t->kind == TOKEN_IDENT && p->tokens[i + 1].kind == TOKEN_COLON_COLON) {
+        if (depth <= 0 && (is_directive(t, "if") || operator_at(p, i))) return -1;
+        if (depth <= 0 && t->kind == TOKEN_IDENT && p->tokens[i + 1].kind == TOKEN_COLON_COLON) {
             s64 value = i + 2 - p->next;
             if (!values || procedure_follows(p, value) || type_declaration_follows(p, value)) return -1;
         }
         if (t->kind == TOKEN_LBRACE) depth++;
-        if (t->kind == TOKEN_RBRACE && --depth < 0) return t->pos.col == col ? i : -1;
+        if (t->kind == TOKEN_RBRACE) depth--;
     }
+    return end;
 }
 
 static void read_top_level_declaration(Parser *p, Array<Ast *> *into);
 
-// The next declaration (read_top_level_declaration) and, when it was
-// written inside a type (p->type_end), the rest of that, silently: its error
-// was said at the declaration. But what follows it on its line, a global
-// too, was pasted with it, and is read.
+// The next declaration (read_top_level_declaration), then those pasted in
+// column 1 into its body or its type, or into those of an #if's branches
+// (p->pasted), the parser going on after its '}'; or, when it's indented in an
+// #if's branch, after the #if: in column 1, they're none of the branch's,
+// which may not be taken.
 static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
-    s64 type_end = p->type_end;
-    p->type_end = -1;
+    s64 start = p->next;
+    s64 held = p->pasted.count;  // those of declarations before this one in its branch
     read_top_level_declaration(p, into);
-    if (p->next <= type_end && begins_line(p, p->next)) resume_after_stray_tokens(p, p->next, type_end + 1);
+    // When the recovery went back to before some, and the body then ended at
+    // them, the top level goes on there.
+    while (p->pasted.count > held && p->pasted[p->pasted.count - 1].from >= p->next) array_pop(&p->pasted);
+    if (p->pasted.count == held || (p->branches > 0 && line_column(p, start) > 1)) return;
+    s64 next = p->next;
+    p->reading_pasted = true;
+    for (s64 i = held; i < p->pasted.count; i++) {
+        p->next = p->pasted[i].from;
+        while (p->next < p->pasted[i].end) {
+            // The '}' that closes the body or the type after an #if isn't one
+            // the #if's branch lacks (parse_if_directive).
+            p->resumed_at = p->next;
+            read_top_level_declaration(p, into);
+        }
+        // One broken itself may run on past that '}'.
+        if (p->next > next) next = p->next;
+    }
+    p->next = next;
+    p->pasted.count = held;
+    p->reading_pasted = false;
+}
+
+static void take_visibility(Parser *p, Ast *decl);
+
+// Appends a broken entry for each name among the tokens from `from` to before
+// `to` to `into`, any of which may be the one a declaration given up on was
+// meant to declare: a guess (Ast_Proc.is_guess), with its own range. (Not
+// broken_entry's: looks_declared, not needed here, would read a long list to
+// its end for each name in it.)
+static void keep_names(Parser *p, s64 from, s64 to, Array<Ast *> *into) {
+    for (s64 i = from; i < to; i++) {
+        Token *name = &p->tokens[i];
+        if (name->kind != TOKEN_IDENT) continue;
+        Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, name->pos);
+        broken->is_broken = true;
+        broken->is_guess = true;
+        broken->name = name->text;
+        broken->span_end = token_end(name);
+        take_visibility(p, broken);
+        array_add(into, (Ast *)broken);
+    }
 }
 
 // One top-level declaration, at the top level of a file (parse_into) or of
@@ -6406,7 +6674,9 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
 // when only stray tokens came before a declaration later on the line, read
 // next; or, when those tokens began a global that failed, the global's
 // broken entry, or, when they were only names (only_names_before), one for
-// each, the declaration later on the line read next.
+// each, the declaration later on the line read next. A broken entry of one
+// written as in C (after_words) is followed by one for each of its other
+// words, and a typedef's by one for the name before its ';' (keep_names).
 //
 // What it yields takes the visibility the file's last #scope_ directive set
 // (take_visibility). A #scope_ directive itself (spec 2.14) yields nothing:
@@ -6415,8 +6685,6 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
 // be in an #if's branch, for now", at it, and sets nothing: the branches'
 // declarations take the visibility in force before the #if, since a branch
 // that set its own would need the loader's decision to know where it holds.
-static void take_visibility(Parser *p, Ast *decl);
-
 static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
     p->unclosed = 0;
     Token *t = peek(p);
@@ -6456,12 +6724,18 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
         // A struct never closed said where the top level goes on
         // (parse_members), inside its braces, so after start; the
         // declaration it was in is broken, as is one whose #modify block
-        // was never closed (parse_generic_modify). Closed further on, the
-        // rest of it is passed over (closed_type_end).
+        // was never closed (parse_generic_modify). Closed further on, what
+        // was pasted there is read after it, and the rest of it is passed
+        // over (closed_type_end).
         RIG_ASSERT(p->resume > start);
         decl = broken_entry(p, start);
         p->next = p->resume;
-        p->type_end = closed_type_end(p, start);
+        s64 pasted_end;
+        s64 end = closed_type_end(p, start, &pasted_end);
+        if (end >= 0) {
+            array_add(&p->pasted, {p->resume, pasted_end});
+            resume_after_stray_tokens(p, pasted_end, end + 1);
+        }
         p->resumed_at = p->resume;
         p->resume = -1;
     } else if (!decl) {
@@ -6497,19 +6771,7 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
             while (p->tokens[next_name].kind == TOKEN_ERROR) next_name++;
             resume_after_stray_tokens(p, start, resume);
             if (only_names_before(p, start, resume)) {
-                // Not broken_entry's: looks_declared, not needed here, would
-                // read a long list to its end for each name in it.
-                for (s64 i = start; i < resume; i++) {
-                    Token *name = &p->tokens[i];
-                    if (name->kind != TOKEN_IDENT) continue;
-                    Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, name->pos);
-                    broken->is_broken = true;
-                    broken->is_guess = true;
-                    broken->name = name->text;
-                    broken->span_end = token_end(name);
-                    take_visibility(p, broken);
-                    array_add(into, (Ast *)broken);
-                }
+                keep_names(p, start, resume, into);
             } else if (p->tokens[start].kind == TOKEN_IDENT &&
                        (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_EQUAL ||
                         ((after == TOKEN_IDENT || after == TOKEN_ERROR) && resume != next_name))) {
@@ -6518,6 +6780,7 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
                 Ast *broken = ended(p, broken_entry(p, start));
                 take_visibility(p, broken);
                 array_add(into, broken);
+                keep_names(p, start + 1, after_words(p, start), into);
             }
             return;
         }
@@ -6565,6 +6828,17 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
     ended(p, decl);
     take_visibility(p, decl);
     array_add(into, decl);
+    if (decl->kind != AST_PROC || !((Ast_Proc *)decl)->is_broken) return;
+    // Written as in C (after_words), any of its words may be the name meant,
+    // as when only names come before a '::' (above); and a typedef's is the
+    // last before its ';' (`typedef struct { ... } Box;`).
+    s64 words = after_words(p, start);
+    keep_names(p, start + 1, words, into);
+    s64 last = p->next - 2;
+    if (words >= 0 && last > words && string_eq(p->tokens[start].text, str("typedef")) &&
+        p->tokens[last + 1].kind == TOKEN_SEMICOLON) {
+        keep_names(p, last, last + 1, into);
+    }
 }
 
 // Gives top-level declaration `decl` the visibility in force (spec 2.14,
@@ -6794,7 +7068,7 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, false, nullptr, false, false,
                 VISIBILITY_EXPORT, 0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, -1, false, -1, false, 0, 0, 0, false, 0,
-                -1, 0, false, -1, 0, 0, 0, nullptr, nullptr, -1};
+                -1, 0, false, -1, 0, 0, 0, nullptr, nullptr, {}, false, 0};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     if (first > 0) give_back_closes(&p);  // the lexer's errors are in d by now
@@ -6802,6 +7076,7 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     withdraw_repeated(d, first);
     for (s64 i = 0; i < declarations.count; i++) ast_add_declaration(file, declarations[i]);
     array_free(&declarations);
+    array_free(&p.pasted);
     // A #load with no string, where only the top level can have one, or
     // passed over by the recovery names no file the loader could follow, so
     // the program lacks the one it was meant to, as after a #load the loader
