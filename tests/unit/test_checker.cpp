@@ -21654,6 +21654,15 @@ TEST(import_ambiguity) {
               string_cstr(&a, string_printf(&a, "main.rig:3:4: %smain.rig:4:10: %s", both, both)));
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#import \"n\";\nmain :: () { c: Color; d: Color; }\n"),
               string_cstr(&a, string_printf(&a, "main.rig:3:17: %smain.rig:3:27: %s", both, both)));
+    // A pointer to it declared as in C declares p, as one to a type that one
+    // import has does, so p's uses say nothing (issue #459). In parentheses
+    // it's a value, and p is unknown.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n#import \"n\";\n"
+                           "main :: () { Color *p = null; p = null; p.v = 1; Color **q; q = null; }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:3:14: %smain.rig:3:50: %s", both, both)));
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#import \"n\";\nmain :: () { (Color) *p; }\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:3:15: %smain.rig:3:23: unknown identifier 'p'\n", both)));
     CHECK_STR(check_scoped(&a, dir,
                            "#import \"m\";\n#import \"n\";\n"
                            "g :: (v: $T) -> int { return pick(); }\n"
