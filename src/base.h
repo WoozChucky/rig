@@ -6,6 +6,8 @@
 //   Array   a growable array
 //   Table   a hash table from String keys to values
 //
+// and hash trees, links in the things themselves that find one by its hash.
+//
 // Arena's fields, and Table's but count, are private: nothing outside this
 // file and base.cpp looks inside them. Array's and String's fields are
 // public, because the rest of the compiler reads them directly.
@@ -361,6 +363,37 @@ void table_free(Table<V> *t) {
 // table_put keeps must last as long as the table, so it's copied into an
 // arena (string_copy), only when the lookup finds nothing.
 String pointer_key(const void *const *pointer);
+
+// ---------------------------------------------------------------------------
+// Hash trees
+
+// A hash tree finds a thing again among many that hang off one root, as a
+// Table does: the array types of one element (types.cpp), the instances of
+// one generic (check_generic.cpp). Its links are in the things themselves,
+// two in each, so it takes no memory of its own: things that live in an
+// arena are freed with it, where a Table's slots, on the heap, would have to
+// be freed apart, and with one or two things under a root there's nothing
+// more to make.
+//
+// A search starts at the root's link with the hash of what it looks for. At
+// each thing that isn't it, the hash's top bit says which of the thing's two
+// links to follow, and the next bit is the next thing's. The search ends at
+// the link that holds what it looks for, or at an empty one, which is where
+// that would go. Hashes that differ part ways sooner or later, and good ones
+// at about every second thing, so n things are found in about log2 n steps.
+// Those of one hash follow each other, as in a list.
+template<typename T>
+T **hash_tree_next(T *(&links)[2], u64 *hash) {
+    T **next = &links[*hash >> 63];
+    *hash <<= 1;
+    return next;
+}
+
+// `value`, a number or an address, added to `hash` (0 to start), for a hash
+// tree: multiplied as a Table's first slot is (table_first_slot), so its top
+// bits depend on every bit of `value`, and those brought down to the low
+// ones for the next value.
+u64 hash_add(u64 hash, u64 value);
 
 // ---------------------------------------------------------------------------
 // Paths and checksums. The debug information (milestone 2c) names each

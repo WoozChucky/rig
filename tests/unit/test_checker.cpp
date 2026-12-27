@@ -3978,6 +3978,39 @@ TEST(an_instance_made_in_one_whose_binding_lost_its_type) {
     arena_free(&a);
 }
 
+TEST(built_types_are_found_again_among_many) {
+    // A type has one array type per count, and anchors one procedure type
+    // per signature, however many it has: each asked for again is the same.
+    Type *arrays[300], *procs[300];
+    for (s64 round = 0; round < 2; round++) {
+        for (s64 i = 0; i < 300; i++) {
+            Type *array = type_array_of(&type_bool, i);
+            Type *params[] = {&type_bool, array};
+            Type *proc = type_proc_of(params, 2, &array, 1, false, false);
+            if (round == 0) {
+                arrays[i] = array;
+                procs[i] = proc;
+            }
+            CHECK(array == arrays[i] && proc == procs[i]);
+            CHECK_EQ(array->count, i);
+            CHECK(proc->params[1] == array && proc->results[0] == array);
+        }
+    }
+    for (s64 i = 1; i < 300; i++) CHECK(arrays[i] != arrays[i - 1] && procs[i] != procs[i - 1]);
+    // The same parts, some of them parameters, some results, or marked:
+    // each is another.
+    Type *parts[] = {&type_bool, type_view_of(&type_bool)};
+    Type *apart[] = {
+        type_proc_of(parts, 2, nullptr, 0, false, false), type_proc_of(parts, 1, parts + 1, 1, false, false),
+        type_proc_of(nullptr, 0, parts, 2, false, false), type_proc_of(parts, 2, nullptr, 0, true, false),
+        type_proc_of(parts, 2, nullptr, 0, false, true),  type_proc_of(parts, 2, nullptr, 0, true, true),
+    };
+    for (s64 i = 0; i < 6; i++) {
+        for (s64 k = 0; k < i; k++) CHECK(apart[i] != apart[k]);
+    }
+    CHECK(apart[4] == type_proc_of(parts, 2, nullptr, 0, false, true));
+}
+
 TEST(array_count_rules) {
     // [N]T: N an integer known while compiling, from 0 up; the type at most
     // 2^40 bytes.
@@ -14645,6 +14678,85 @@ static const char *with_generic_max(Arena *a, const char *rest) {
     return string_cstr(a, string_printf(a, "%s%s", GENERIC_MAX, rest));
 }
 
+TEST(instances_are_found_again_among_many) {
+    // A hundred sets of bindings, types and constants, each asked for by two
+    // calls: one instance each, in the order of the first calls. A set that
+    // differs in one binding, a string's bytes included, is another; and
+    // two whose names give one symbol are told apart by the later's number.
+    Arena a = arena_make();
+    Array<u8> text = {};
+    add_text(&text, str("f :: (x: $T, $N: int, $S: string) { }\n"
+                        "Ring :: struct (T: Type, N: int) { v: [N]T; }\n"
+                        "g :: (r: Ring($T, $N)) { }\n"
+                        "main :: () {\n"));
+    for (s64 i = 0; i < 200; i++) {
+        s64 k = i % 100;
+        add_text(&text, string_printf(&a, "    a%lld: [%lld]%s;\n", (long long)i, (long long)(k / 4),
+                                      k % 2 ? "int" : "u8"));
+        add_text(&text, string_printf(&a, "    f(a%lld, %lld, \"%s\");\n", (long long)i, (long long)(k % 4 / 2),
+                                      k % 3 ? "a b" : "a_b"));
+        add_text(&text, string_printf(&a, "    r%lld: Ring(%s, %lld);\n    g(r%lld);\n", (long long)i,
+                                      k % 2 ? "int" : "u8", (long long)(k / 2), (long long)i));
+    }
+    add_text(&text, str("    b: *[]int;\n    f(b, 0, \"x\");\n    d: []*int;\n    f(d, 0, \"x\");\n}\n"));
+    array_add(&text, (u8)0);
+    Checked c = check_src(&a, (const char *)text.data);
+    CHECK_STR(messages(&a, &c.list->diag), "");
+    Ast_Proc *f = (Ast_Proc *)global_named(&c, "f"), *g = (Ast_Proc *)global_named(&c, "g");
+    CHECK_EQ(f->instances.count, 102);
+    CHECK_EQ(g->instances.count, 100);
+    CHECK_EQ(((Ast_Struct *)global_named(&c, "Ring"))->instances.count, 100);
+    if (f->instances.count == 102 && g->instances.count == 100) {
+        CHECK_STR(f->instances[0]->name, "f(T = [0]u8, N = 0, S = \"a_b\")");
+        CHECK_STR(f->instances[1]->symbol, "f$T$$0$int$N$0$S$$ab$");
+        CHECK_STR(f->instances[99]->name, "f(T = [24]int, N = 1, S = \"a_b\")");
+        CHECK_STR(f->instances[100]->symbol, "f$T$$$$int$N$0$S$$x$");
+        CHECK_STR(f->instances[101]->symbol, "f$T$$$$int$N$0$S$$x$$102");
+        CHECK_STR(g->instances[99]->symbol, "g$T$int$N$49");
+    }
+    token_list_free(c.list);
+    array_free(&text);
+    arena_free(&a);
+}
+
+TEST(an_instance_made_while_making_another_is_found_again) {
+    // Making f's instance for G's value works out E, whose values make
+    // two of f's, one for the same 9: main's calls find those, so the
+    // body's mistake is said once for each of the three.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a, "G :: #run f(cast(E) 9);\n"
+                               "E :: enum { A :: #run f(cast(E) 9); B :: #run f(cast(E) 7); }\n"
+                               "f :: ($K: E) -> int { y: int = \"a\"; return 1; }\n"
+                               "main :: () { f(cast(E) 9); f(cast(E) 7); }\n"),
+              "2:1: 'E' is defined in terms of itself\n"
+              "3:32: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "    in 'f' with K = cast(E) 7, called at test.rig:2:47\n"
+              "3:32: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "    in 'f' with K = cast(E) 9, called at test.rig:2:23\n"
+              "3:32: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "    in 'f' with K = cast(E) 9, called at test.rig:1:11\n");
+    arena_free(&a);
+}
+
+TEST(instances_are_found_past_one_whose_binding_lost_its_type) {
+    // The first of f's instances is made for a *Loop, which has no type once
+    // Loop is found in a circle. The others, made after it, are still found
+    // again.
+    Arena a = arena_make();
+    Checked c = check_src(&a, "p: *Loop;\n"
+                              "G := f(p);\n"
+                              "Loop :: struct { l: Loop; }\n"
+                              "f :: (x: $T) -> int { return 1; }\n"
+                              "main :: () { f(1); f(true); f(2); f(false); }\n");
+    CHECK_STR(messages(&a, &c.list->diag), "2:6: a global's value must be known while compiling, for now\n"
+                                           "3:1: 'Loop' contains itself; it can hold a pointer to itself, *Loop\n");
+    Ast_Proc *f = (Ast_Proc *)global_named(&c, "f");
+    CHECK_EQ(f->instances.count, 3);
+    CHECK(!((Ast_Alias *)f->instances[0]->bindings[0])->aliased);
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
 TEST(instances_are_one_per_set_of_types) {
     // Each set of types a call infers makes one instance, which every call
     // with that set shares: int and s64 are two types, float and float32
@@ -14972,8 +15084,11 @@ TEST(a_numbered_symbol_is_checked_again) {
     Ast_Instance first = {}, second = {};
     first.symbol = str("g$T$$$$int$N$2$3");
     second.symbol = str("g$T$$$$int$N$2");
-    array_add(&generic.instances, &first);
-    array_add(&generic.instances, &second);
+    Ast_Instance *earlier[] = {&first, &second};
+    for (Ast_Instance *made : earlier) {
+        array_add(&generic.instances, made);
+        *symbol_link(&generic, made->symbol) = made;
+    }
     CHECK_STR(instance_symbol(&a, &generic, str("g(T = []*int, N = 2)")), "g$T$$$$int$N$2$4");
     CHECK_STR(instance_symbol(&a, &generic, str("g(T = int, N = 2)")), "g$T$int$N$2");
     array_free(&generic.instances);
@@ -20360,6 +20475,114 @@ TEST(generic_operators_declared_twice_by_another_name) {
     arena_free(&a);
 }
 
+TEST(operators_declared_twice_among_many) {
+    // An operator on each of forty types, and among them some declared
+    // twice: each is said once, at the later, naming the first, whatever its
+    // operands' types are written as, and in the declarations' order. So it
+    // is when a global's value uses the operator before the signatures are
+    // checked. One on S8 and S6 is compared with each before it on the two:
+    // one the other way round isn't the same, the next is, and one that
+    // returns nothing has only that mistake said.
+    Arena a = arena_make();
+    for (s64 early = 0; early < 2; early++) {
+        Array<u8> text = {};
+        add_text(&text, str(early ? "G := S7.{1} + S7.{2};\n" : "G := 1;\n"));
+        for (s64 i = 0; i < 40; i++) {
+            add_text(&text, string_printf(&a, "S%lld :: struct { v: int; }\n"
+                                              "operator + :: (a: S%lld, b: S%lld) -> int { return 1; }\n",
+                                          (long long)i, (long long)i, (long long)i));
+        }
+        add_text(&text, str("Box :: struct (T: Type) { v: T; }\n"                                             // 82
+                            "A :: S3;\n"                                                                      // 83
+                            "operator + :: (a: A, b: S3) -> int { return 2; }\n"                              // 84
+                            "operator + :: (a: S4, b: S5) -> int #symmetric { return 2; }\n"                  // 85
+                            "operator + :: (a: S5, b: S4) -> int { return 3; }\n"                             // 86
+                            "operator + :: (a: []S1, b: S1) -> int { return 4; }\n"                           // 87
+                            "operator + :: (a: []S2, b: S1) -> int { return 5; }\n"                           // 88
+                            "operator + :: (a: S1, b: []S1) -> int #symmetric { return 6; }\n"                // 89
+                            "operator + :: (a: Box($T), b: S1) -> int { return 7; }\n"                        // 90
+                            "operator + :: (a: Box($U), b: S1) -> int { return 8; }\n"                        // 91
+                            "operator + :: (a: Box($T), b: S2) -> int { return 9; }\n"                        // 92
+                            "operator + :: (a: Box(int), b: S1) -> int { return 10; }\n"                      // 93
+                            "operator + :: (a: Box(S1), b: S1) -> int { return 11; }\n"                       // 94
+                            "operator + :: (a: Box(int), b: S1) -> int { return 12; }\n"                      // 95
+                            "operator + :: (a: S3, b: S3) -> int { return 13; }\n"                            // 96
+                            "operator + :: (a: S3) -> int { return 14; }\n"                                   // 97
+                            "operator + :: (a: [2]S1, b: Nope) -> int { return 15; }\n"                       // 98
+                            "operator + :: (a: Box($V), b: S2) -> int { return 16; }\n"                       // 99
+                            "operator + :: (a: S6, b: S8) -> int { return 21; }\n"                            // 100
+                            "operator + :: (a: S8, b: S6) -> int { return 22; }\n"                            // 101
+                            "operator + :: (a: S8, b: S6) -> int { return 23; }\n"                            // 102
+                            "operator + :: (a: S8, b: S6) { }\n"                                              // 103
+                            "main :: () { }\n"));
+        array_add(&text, (u8)0);
+        String expected = string_printf(
+            &a, "%s"
+                "84:1: 'operator+(S3, S3)' is already declared at test.rig:9:1\n"
+                "86:1: 'operator+(S5, S4)' is already served by 'operator+(S4, S5)', #symmetric, at test.rig:85:1\n"
+                "89:1: 'operator+(S1, []S1)' is #symmetric, so it serves 'operator+([]S1, S1)', already declared at "
+                "test.rig:87:1\n"
+                "91:1: 'operator+(Box($U), S1)' is already declared at test.rig:90:1\n"
+                "95:1: 'operator+(Box(int), S1)' is already declared at test.rig:93:1\n"
+                "96:1: 'operator+(S3, S3)' is already declared at test.rig:9:1\n"
+                "97:1: operator + takes 2 parameters, its operands, not 1\n"
+                "98:29: unknown type 'Nope'\n"
+                "99:1: 'operator+(Box($V), S2)' is already declared at test.rig:92:1\n"
+                "102:1: 'operator+(S8, S6)' is already declared at test.rig:101:1\n"
+                "103:1: operator + returns one value, not none\n",
+            early ? "1:6: a global's value must be known while compiling, for now\n" : "");
+        CHECK_STR(check_with_preload(&a, (const char *)text.data), string_cstr(&a, expected));
+        array_free(&text);
+    }
+
+    // Nor need all the signatures be unchecked then: g's parameter has them
+    // compared after the first's is checked, before the others' are.
+    CHECK_STR(check_with_preload(&a, "A :: struct { v: int; }\n"
+                                     "B :: struct { v: int; }\n"
+                                     "f :: (x: $T) -> int { a: A; b := a - a; return 2; }\n"
+                                     "operator - :: (a: A, b: A) -> int { return 1; }\n"
+                                     "g :: (x: [#run f(1)]int) { }\n"
+                                     "operator - :: (a: B, b: B) -> int { return 1; }\n"
+                                     "operator - :: (a: B, b: B) -> int { return 1; }\n"
+                                     "main :: () { }\n"),
+              "7:1: 'operator-(B, B)' is already declared at test.rig:6:1\n");
+    arena_free(&a);
+}
+
+TEST(operator_symbols_are_told_apart_among_many) {
+    // An operator's symbol is no other's of its scope, a later one that
+    // would share it numbered, and an instance's is told apart from a
+    // declaration's the same way. Another token's has its own word.
+    Arena a = arena_make();
+    Checked c = check_src(&a, "S :: struct { v: int; }\n"
+                              "Box :: struct (T: Type) { v: T; }\n"
+                              "operator + :: (a: *[]int, b: S) -> int { return 1; }\n"
+                              "operator + :: (a: []*int, b: S) -> int { return 2; }\n"
+                              "operator - :: (a: *[]int, b: S) -> int { return 3; }\n"
+                              "operator + :: (a: Box($T), b: S) -> int { return 4; }\n"
+                              "operator + :: (a: [][]int, b: S) -> int { return 5; }\n"
+                              "operator + :: (a: ***int, b: S) -> int { return 6; }\n"
+                              "main :: () { x: Box(*[]int); y: Box([]*int); s: S; i := x + s; j := y + s; }\n");
+    CHECK_STR(messages(&a, &c.list->diag), "");
+    const char *symbols[] = {"operator$add$$$$int$S", "operator$add$$$$int$S$2", "operator$sub$$$$int$S",
+                             "operator$add$Box$$T$$S", "operator$add$$$$$int$S", "operator$add$$$$int$S$3"};
+    s64 found = 0;
+    for (s64 i = 0; i < c.file->procs.count; i++) {
+        Ast_Proc *proc = c.file->procs[i];
+        if (proc->op == TOKEN_EOF) continue;
+        if (found < 6) CHECK_STR(proc->symbol, symbols[found]);
+        found++;
+    }
+    CHECK_EQ(found, 6);
+    CHECK_EQ(c.file->instances.count, 2);
+    if (c.file->instances.count == 2) {
+        CHECK_STR(c.file->instances[0]->symbol, "operator$add$Box$$$$int$$S");
+        CHECK_STR(c.file->instances[1]->symbol, "operator$add$Box$$$$int$$S$2");
+    }
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
 TEST(operator_names_a_two_argument_instance) {
     // A message about an operator's body names a two-argument instance in
     // its types as messages name it.
@@ -21323,6 +21546,45 @@ TEST(imports_not_passed_on) {
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nonly_program :: () {}\nmain :: () { deep(); }\n"),
               "main.rig:3:14: unknown identifier 'deep'\n"
               "modules/m/module.rig:3:22: unknown identifier 'only_program'\n");
+    arena_free(&a);
+}
+
+TEST(operators_compared_early_look_their_names_up_there) {
+    // A use met before the operators' signatures are checked compares every
+    // pair. Loop, found in a circle as the last two are checked for it, has
+    // no type then, so the first may be the second's twin, and its X, which
+    // two imports have, is looked up, and said, in the instance the use is
+    // in.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "operators_compared_early");
+    write_scope_module(&a, dir, "m", "module.rig", "X :: struct { v: int; }\n");
+    write_scope_module(&a, dir, "n", "module.rig", "X :: struct { v: int; }\n");
+    String text = str("#import \"m\";\n#import \"n\";\n"
+                      "A :: struct { v: int; }\n"
+                      "G :: #run f(1);\n"
+                      "f :: (x: $T) -> int { a: A; b := -a; return 1; }\n"
+                      "operator - :: (a: Loop, b: X) -> int { return 1; }\n"
+                      "operator - :: (a: A, b: A) -> int { return 1; }\n"
+                      "operator - :: (a: A) -> int { return 1; }\n"
+                      "operator - :: (a: [2]Loop, b: A) -> int { return 1; }\n"
+                      "operator - :: (a: [2]Loop, b: A) -> int { return 1; }\n"
+                      "Loop :: struct { l: Loop; }\n"
+                      "main :: () { }\n");
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, text));
+    Diagnostics d = {};
+    check(load_program(&a, &d, path, text), &a, &d);
+    diag_sort(&d);
+    CHECK_EQ(d.messages.count, 2);
+    if (d.messages.count == 2) {
+        CHECK_EQ(d.messages[0].pos.line, 6);
+        CHECK_EQ(d.messages[0].pos.col, 28);
+        CHECK(string_eq(string_slice(d.messages[0].message, 0, 11), str("'X' is both")));
+        String chain = string_printf(&a, "    in 'f' with T = int, called at " STR_FMT ":4:11\n", STR_ARG(path));
+        CHECK_STR(d.messages[0].context, string_cstr(&a, chain));
+        CHECK_STR(d.messages[1].message, "'Loop' contains itself; it can hold a pointer to itself, *Loop");
+    }
+    diag_free(&d);
     arena_free(&a);
 }
 
