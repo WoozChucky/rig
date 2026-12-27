@@ -14,7 +14,8 @@ Any name that two imports have, not only a built-in type's, is taken for a type 
 
 ## Limits
 
-- In a product written as a statement, `a * b;` with `a` in two imports and `b` unknown, `b` is told only once the ambiguity is fixed. Such a statement does nothing, so it's hardly ever meant.
+- In a product written as a statement, `a * b;` with `a` in two imports, whatever is wrong with `b` there (unknown, a type, a module, in two imports too) is told only once the ambiguity is fixed, as when one import has `a` and it's a type. Such a statement does nothing, so it's hardly ever meant. Taking `a` for a type only when `b` would be declared keeps those errors, and was tried: more code for them than they're worth.
+- An instance of a generic struct that two imports have, `Box(int) *p = null;`, and a `*` before the type too, `*Color *p = null;`, still say that `p` is unknown.
 - In a generic's body `Color *p = null;` still says that `p` is unknown, whether `Color` is ambiguous or not.
 
 ## The task
