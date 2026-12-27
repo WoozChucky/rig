@@ -58,7 +58,8 @@ static Array<String> tell_argv(Arena *a, const char *mode) {
 // by itself for 30. Windows: a process's handle is signalled when it ends,
 // and there's no handle to get once it's gone. Linux: the killed grandchild
 // is a zombie until whatever adopted it reaps it, and its /proc entry, which
-// says Z (or X) meanwhile, goes then.
+// says Z (or X) meanwhile, goes then. macOS has no /proc: there kill finds
+// the process until it's reaped, which launchd, who adopts it, does at once.
 static bool process_gone(Arena *a, String out) {
     long long pid = strtoll(string_cstr(a, out), nullptr, 10);
     if (pid <= 0) return false;
@@ -72,6 +73,11 @@ static bool process_gone(Arena *a, String out) {
     char path[64];
     snprintf(path, sizeof path, "/proc/%lld/stat", pid);
     for (s32 i = 0; i < 500; i++) {
+        if (HOST_IS_MACOS) {
+            if (kill((pid_t)pid, 0) != 0) return true;
+            pause_for(10);
+            continue;
+        }
         FILE *f = fopen(path, "r");
         if (!f) return true;
         char line[512] = {};
