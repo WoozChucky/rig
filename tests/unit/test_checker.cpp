@@ -16336,6 +16336,44 @@ TEST(an_alias_of_no_type_is_one_mistake) {
     arena_free(&a);
 }
 
+TEST(an_alias_of_a_procedure_its_signature_names) {
+    // `T :: f;` with f a procedure is no alias, whatever f's signature says
+    // of T: "'T' is not a type", at its first use as a type, whichever of
+    // the two is worked out first, and no circle (issue #450).
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *message;
+    };
+    const Case cases[] = {
+        {"T :: f;\nf :: (a: T) { }\n", "2:10: 'T' is not a type\n"},
+        {"f :: (a: T) { }\nT :: f;\n", "1:10: 'T' is not a type\n"},
+        {"T :: f;\nf :: (a: [2]*T, b: T) -> T { x: T; return x; }\n", "2:14: 'T' is not a type\n"},
+        {"T :: f;\nf :: (n: int = size_of(T)) { }\n", "2:24: 'T' is not a type\n"},
+        // Through more aliases, the one said being the one f names.
+        {"U :: T;\nT :: f;\nf :: (a: U) { }\n", "3:10: 'U' is not a type\n"},
+        {"T :: f;\nU :: *T;\nf :: (a: U) { }\n", "3:10: 'U' is not a type\n"},
+        {"U :: T;\nT :: f;\nf :: (a: T) { }\n", "3:10: 'T' is not a type\n"},
+        // Through a struct's field, a generic's and a written type.
+        {"T :: f;\nf :: (a: S) { }\nS :: struct { t: T; }\n", "3:18: 'T' is not a type\n"},
+        {"T :: f;\nf :: (a: B(int)) { }\nB :: struct (X: Type) { x: X; t: T; }\n", "3:34: 'T' is not a type\n"},
+        {"T :: f;\nf :: (a: F) { }\nF :: #type (a: T) -> int;\n", "3:16: 'T' is not a type\n"},
+        // Nor is a variable a type, nor a constant that is a number.
+        {"T :: g;\ng: *T = null;\n", "2:5: 'T' is not a type\n"},
+        {"T :: N;\nN :: size_of(T);\n", "2:14: 'T' is not a type\n"},
+        // What needs itself is a circle still: a type, or T's value.
+        {"T :: #type (a: T) -> int;\n", "1:1: 'T' is defined in terms of itself\n"},
+        {"T :: U;\nU :: *T;\nf :: (a: T) { }\n", "1:1: 'T' is defined in terms of itself\n"},
+        {"T :: f;\nf :: (a: [T]int, b: T) { }\n", "1:1: 'T' is defined in terms of itself\n"},
+        // T is found in U's circle, so nothing more is said of it.
+        {"U :: *T;\nf :: (a: [U]int, b: T) { }\nT :: f;\n", "1:1: 'U' is defined in terms of itself\n"},
+    };
+    for (const Case &k : cases) {
+        CHECK_STR(check_source(&a, string_cstr(&a, string_printf(&a, "%smain :: () { }\n", k.text))), k.message);
+    }
+    arena_free(&a);
+}
+
 TEST(a_failed_constant_says_nothing_more_as_a_type) {
     // A constant whose declaration had its own mistake said is no second
     // mistake where it's used as a type, before its declaration or after,
@@ -21640,6 +21678,53 @@ TEST(import_ambiguity) {
     arena_free(&a);
 }
 
+TEST(import_ambiguity_of_a_built_in_types_name) {
+    // u8 read as a value, two imports having it, is told that alone, as any
+    // name is, wherever a value goes: not that it's a type too, nor what a
+    // type can't do there (issue #456). Where a type goes it's the type.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "import_ambiguity_of_a_built_in_types_name");
+    write_scope_module(&a, dir, "m", "module.rig", "u8 :: 3;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "u8 :: 4;\n");
+#define BOTH(at)                                                                                                       \
+    "main.rig:" at ": 'u8' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at DIR/modules/n/module.rig:1:1); " \
+    "import one by name, as in M :: #import \"m\";\n"
+    struct Case {
+        const char *text;
+        const char *messages;
+    };
+    const Case cases[] = {
+        {"main :: () { y := u8; z: [u8]s32; w: u8 = 1; w = u8 + 1; }\n", BOTH("2:19") BOTH("2:27") BOTH("2:50")},
+        {"f :: ($N: int) { }\ng :: (n: int = u8) { }\nmain :: () { f(u8); }\n", BOTH("3:16") BOTH("4:16")},
+        {"R :: struct (N: int) { a: [N]u8; }\nmain :: () { r: R(u8); }\n", BOTH("3:19")},
+        // A constant of it is no alias of the type.
+        {"N :: u8;\nmain :: () { x := N; y: N; z: [N]int; }\n", BOTH("2:6")},
+        {"#if u8 == 3 { A :: 1; }\nmain :: () { }\n", BOTH("2:5")},
+        {"main :: () { x := 1; if x == { case u8; x = 2; case; x = 3; } }\n", BOTH("2:37")},
+        {"main :: () { x := u8 == int; }\n", BOTH("2:19")},
+        // Called, its arguments may be types.
+        {"main :: () { u8(1); x := u8([]int); }\n", BOTH("2:14") BOTH("2:26")},
+        // In a generic, whose instances are checked each on its own.
+        {"f :: (a: $T) { x := u8; }\nmain :: () { f(1); f(true); }\n", BOTH("2:21")},
+        // A pointer declared as in C declares p (issue #427).
+        {"main :: () { u8 *p = null; p = null; }\n", BOTH("2:14")},
+        // But where another instance's u8 is a local, it's that local's.
+        {"f :: (a: $T) { #if T == int { u8 := 3; } p := 2; u8 *p = null; }\nmain :: () { f(\"x\"); f(1); }\n",
+         BOTH("2:50") "main.rig:2:50: only a variable, a field or an element can be assigned to\n"},
+        // In parentheses it's a value, as any name is there: p is unknown.
+        {"main :: () { (u8) *p; p = 1; }\n",
+         BOTH("2:15") "main.rig:2:20: unknown identifier 'p'\nmain.rig:2:23: unknown identifier 'p'\n"},
+    };
+    const char *imports[] = {"#import \"m\"; #import \"n\";", "#import \"m\"; #if true { #import \"n\"; }"};
+    for (const char *import : imports) {
+        for (const Case &k : cases) {
+            CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%s\n%s", import, k.text))), k.messages);
+        }
+    }
+#undef BOTH
+    arena_free(&a);
+}
+
 TEST(import_ambiguity_after_an_if) {
     // The name of an enum's type, which a top-level #if's condition read for
     // the enum's size, is looked up again once the program is whole: the
@@ -23914,6 +23999,9 @@ TEST(a_pointer_declared_as_in_c_is_one_error) {
               "1:70: 'int' is a type, not a value\n");
     CHECK_STR(check_source(&a, "int counter = 5;\nmain :: () { int *p = null; p = null; counter = 1; }\n"),
               "1:5: expected '::', found identifier 'counter'\n2:14: 'int' is a type, not a value\n");
+    // But one that a declaration hides is that declaration's, so p isn't
+    // declared.
+    CHECK_STR(check_source(&a, "main :: () { u8 := 3; u8 *p = null; }\n"), "1:27: unknown identifier 'p'\n");
     CHECK_STR(check_source(&a,
                            "P :: struct { x: int; }\n"
                            "f :: (t: $T) { P *p = null; p.x = 1; }\nmain :: () { f(1); }\n"),

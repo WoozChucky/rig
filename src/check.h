@@ -946,13 +946,15 @@ Ast *pointer_declared_as_in_c(Ast *statement);
 // lookup finds a struct, an enum, an instance's type parameter (an
 // Ast_Alias, spec 7.11) or a type alias's (spec 3.22, `V :: Vec2;`), or
 // none while type_from_name knows it (a local `int := 5;` hides the type
-// int), a call whose callee, a name not in parentheses, finds a generic
-// struct, its instance (spec 3.23, `Map(string, int)`), or *X of such an
-// X; never one in parentheses, which is a value, as (Vec2).{1} is no
-// literal. A module's name, J.Value or J.Box(int) (spec 2.14), is one when
-// J's module's public declaration is (check_named_decl, which makes it the
-// name it is). Looks only: nothing is checked or said (a global the lookup
-// finds is worked out, as any lookup of it does: check_lookup).
+// int) and no two imports have it (check_said_ambiguous), a call whose
+// callee, a name not in parentheses, finds a generic struct, its instance
+// (spec 3.23, `Map(string, int)`), or *X of such an X; never one in
+// parentheses, which is a value, as (Vec2).{1} is no literal. A module's
+// name, J.Value or J.Box(int) (spec 2.14), is one when J's module's public
+// declaration is (check_named_decl, which makes it the name it is). Looks
+// only: nothing is checked, and nothing said but the ambiguity of a name
+// two imports have, once, by the lookup (a global it finds is worked out,
+// as any lookup of it does: check_lookup).
 bool expr_names_type(Checker *c, Ast *e);
 
 // Whether e is written as a type may be where a value goes, whatever its
