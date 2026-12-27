@@ -182,8 +182,7 @@
 // (command_input_test). On Windows a fifth: run_command_with_output's
 // shell, %COMSPEC%'s or cmd.exe when it is unset or empty (comspec_test);
 // on Linux and macOS a fifth: run_command_with_output's whole output when a
-// signal stops its read, compiled, and interpreted, where the signal's
-// handler, a Rig procedure, ends the process (interrupted_read_test).
+// signal stops its read, compiled and interpreted (interrupted_read_test).
 //
 // tests/errors/NAME.rig must fail to build: rig exits 1, its stderr equals
 // NAME.err, its stdout is empty (none prints from a top-level #run), and it
@@ -6342,11 +6341,11 @@ static String comspec_test(Arena *a, String rig) {
 // and a timer that fires 100 ms later, while the command still sleeps its
 // half second, so the read gives -1 with EINTR before the command writes.
 // Basic must read again, and give the whole output and the command's
-// status 0. Then the same program interpreted, where C can't call the
-// handler, a Rig procedure (spec 10.8): the signal, sent to the process,
-// comes on the compiler's main thread, outside every C call of the
-// program's, so the process ends with a line that says so. Not on Windows,
-// which has no signals that stop a read.
+// status 0. Then the same program interpreted, where the signal comes to
+// the program's thread too and stops its read (issue #418). C can't call a
+// Rig procedure there (spec 10.8), so the handler is one of C's, abs, and
+// the count of alarms stays 0. Not on Windows, which has no signals that
+// stop a read.
 static String interrupted_read_test(Arena *a, String rig, String unit_tests) {
     String name = str("interrupted_read");
     String source = string_printf(a, ".build/tests/" STR_FMT ".rig", STR_ARG(name));
@@ -6359,9 +6358,10 @@ static String interrupted_read_test(Arena *a, String rig, String unit_tests) {
                       "setitimer :: (which: s32, value: *C_Timer, old: *C_Timer) -> s32 #foreign libc;\n"
                       "alarms := 0;\n"
                       "on_alarm :: (signal: s32) #c_call { alarms += 1; }\n"
+                      "abs :: (signal: s32) #foreign libc;\n"
                       "main :: () {\n"
                       "    action : C_Sigaction;\n"
-                      "    action.handler = on_alarm;\n"
+                      "    action.handler = HANDLER;\n"
                       "    timer : C_Timer;\n"
                       "    timer.microseconds = 100000;\n"
                       "    if sigaction(14, *action, null) != 0 || setitimer(0, *timer, null) != 0 {\n"
@@ -6371,7 +6371,9 @@ static String interrupted_read_test(Arena *a, String rig, String unit_tests) {
                       "    output, status := run_command_with_output(\"sleep 0.5; echo done\", HEAP_ALLOCATOR);\n"
                       "    print(\"[{}] {} {}\\n\", output, status, alarms);\n"
                       "}\n");
-    if (!os_write_file(source, text)) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(source));
+    if (!os_write_file(source, string_printf(a, STR_FMT "HANDLER :: on_alarm;\n", STR_ARG(text)))) {
+        return string_printf(a, "couldn't write " STR_FMT, STR_ARG(source));
+    }
     String expected = str("[done\n] 0 1\n");
 
     String program = string_printf(a, ".build/tests/" STR_FMT, STR_ARG(name));
@@ -6399,6 +6401,9 @@ static String interrupted_read_test(Arena *a, String rig, String unit_tests) {
         return string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(exit_code_text(a, ran.exit_code)));
     }
 
+    if (!os_write_file(source, string_printf(a, STR_FMT "HANDLER :: abs;\n", STR_ARG(text)))) {
+        return string_printf(a, "couldn't write " STR_FMT, STR_ARG(source));
+    }
     Array<String> interpreted = {};
     array_add(&interpreted, unit_tests);
     array_add(&interpreted, str("--interpret"));
@@ -6407,10 +6412,10 @@ static String interrupted_read_test(Arena *a, String rig, String unit_tests) {
     array_free(&interpreted);
     if (!started) return string_printf(a, "couldn't interpret it: " STR_FMT, STR_ARG(os_error_message(a)));
     if (ran.timed_out) return string_printf(a, "interpreted, it took longer than %d seconds", INTERPRETED_TIMEOUT);
-    expected = str(C_CALLS_RIG_ENDED);
+    expected = str("[done\n] 0 0\n");
     if (!string_eq(ran.out, expected)) return first_difference(a, "interpreted, stdout and stderr", expected, ran.out);
-    if (ran.exit_code != 1) {
-        return string_printf(a, "interpreted, exit code " STR_FMT ", expected 1",
+    if (ran.exit_code != 0) {
+        return string_printf(a, "interpreted, exit code " STR_FMT ", expected 0",
                              STR_ARG(exit_code_text(a, ran.exit_code)));
     }
     return {};

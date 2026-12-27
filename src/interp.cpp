@@ -645,11 +645,11 @@ static thread_local jmp_buf *interp_c_call;
 //
 // Anywhere else no call of the run's is to blame, or nothing can be gone
 // back to: a thread C made, a fiber on Windows (os_leave_c_call), a signal
-// that comes while Rig code runs or on another thread, a handler that runs
-// as the process ends, a stream's write function when the compiler flushes
-// C's streams. The process ends there, with one line on stderr and status
-// 1, the diagnostics found so far not printed: another thread may be
-// changing them.
+// that comes while Rig code runs, after the run has ended or on another
+// thread, a handler that runs as the process ends, a stream's write function
+// when the compiler flushes C's streams. The process ends there, with one
+// line on stderr and status 1, the diagnostics found so far not printed:
+// another thread may be changing them.
 //
 // It ends there too when the call is of C's exit and the diagnostics have
 // been printed (diag_at_exit_began): exit goes on after that, to a loaded
@@ -1333,11 +1333,13 @@ static void interp_run_steps(Interp *in, s32 proc, Array<u64> args, Arena *a, In
 // work uses a "C" locale of its thread's own (os_c_locale_for_run, spec
 // 10.8). The signals the thread blocks are noted for a C call that is left
 // from a signal's handler (rig_c_called_rig), once a run and not once a
-// call, as reading them is a system call.
+// call, as reading them is a system call, and put back after the run, whose
+// C may have blocked others.
 void interp_run(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *result) {
     os_c_locale_for_run();
     os_note_signals();
     interp_run_steps(in, proc, args, a, result);
+    os_put_back_signals();
     os_c_locale_for_compiler();
 }
 

@@ -369,8 +369,11 @@ static int helper_mode(int argc, char **argv) {
         //             (lsp_check_stdio: on Linux, the server's death taken
         //             as its own and its group's), then a grandchild
         //             started, --sleep 30, and both pids in FILE, a line
-        //             each, the child's first; then 30 seconds' sleep, then
-        //             as echo, the input written on the stdout kept;
+        //             each, the child's first; then 30 seconds' sleep, on
+        //             Linux with every signal blocked and taken with
+        //             sigwait, as a #run's C may take them, the death
+        //             signal too, then as echo, the input written on the
+        //             stdout kept;
         //   kept      as rig lsp-check starts, its stdout set aside, then,
         //             on the stdout kept, whether a program it starts (a
         //             #run's) would inherit that stdout, and so hold the
@@ -381,6 +384,12 @@ static int helper_mode(int argc, char **argv) {
         //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
         //             on stdout, exit 0 (test_os.cpp's os_run_for runs it
         //             too);
+        //   signalled  (Linux) as rig lsp-check starts, exit 1 if that left
+        //             SIGUSR1 blocked or didn't ask for SIGTERM when the
+        //             server ends (macOS can't be asked), then, at once,
+        //             every signal blocked, as a #run's C may block them,
+        //             and a SIGUSR1 and a SIGTERM sent to itself: the second
+        //             should end it, and its group;
         //   index DIR [MS]  the index the test wrote for the program: MS
         //             milliseconds (none without it), then DIR/NAME.json
         //             on stdout and DIR/NAME.err, when there is one, on
@@ -405,9 +414,22 @@ static int helper_mode(int argc, char **argv) {
             }
             long long grandchild = start_helper("--sleep", "30");
             if (grandchild <= 0) return 1;
+#ifndef _WIN32
+            sigset_t all;
+            sigfillset(&all);
+            pthread_sigmask(SIG_BLOCK, &all, nullptr);
+#endif
             String pids = string_printf(&a, "%llu\n%lld\n", (unsigned long long)os_process_id(), grandchild);
             if (!os_write_file(str(argv[3]), pids)) return 1;
+#ifdef _WIN32
             sleep_for = "30000";
+#else
+            alarm(30);
+            for (int taken = 0; taken != SIGALRM;) {
+                if (sigwait(&all, &taken) != 0) return 1;
+            }
+            sleep_for = "0";
+#endif
             mode = "sleep";
         }
         if (strcmp(mode, "kept") == 0) {
@@ -506,6 +528,29 @@ static int helper_mode(int argc, char **argv) {
             printf("SIGPIPE %s, %s\n", sigismember(&mask, SIGPIPE) ? "blocked" : "not blocked",
                    action.sa_handler == SIG_IGN ? "ignored" : action.sa_handler == SIG_DFL ? "default" : "handled");
             return 0;
+        }
+        if (strcmp(mode, "signalled") == 0) {
+            if (!lsp_check_stdio(&kept)) {
+                fprintf(stderr, "can't set stdout aside: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
+                return 1;
+            }
+            sigset_t all, before;
+            sigfillset(&all);
+            pthread_sigmask(SIG_BLOCK, &all, &before);
+            if (sigismember(&before, SIGUSR1)) {
+                fprintf(stderr, "SIGUSR1 left blocked\n");
+                return 1;
+            }
+#ifdef __linux__
+            int death = 0;
+            if (prctl(PR_GET_PDEATHSIG, &death) != 0 || death != SIGTERM) {
+                fprintf(stderr, "the death signal is %d, not SIGTERM\n", death);
+                return 1;
+            }
+#endif
+            kill(getpid(), SIGUSR1);
+            kill(getpid(), SIGTERM);
+            for (;;) pause();
         }
 #endif
         fprintf(stderr, "unknown --lsp-child mode %s\n", mode);

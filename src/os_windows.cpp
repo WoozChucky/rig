@@ -1342,6 +1342,7 @@ bool os_on_main_thread() {
 // Compile-time execution.
 
 void os_note_signals() {}
+void os_put_back_signals() {}
 
 // Whether ExitProcess has stopped the other threads and is telling the DLLs.
 static bool os_process_ending() {

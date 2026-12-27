@@ -5592,9 +5592,12 @@ TEST(interp_a_signals_handler_that_is_a_rig_procedure) {
     // at once, in the C call: the run fails there, twice, as the signal,
     // blocked while its handler runs, is no longer blocked after, nor is
     // one the action's mask adds. One this thread blocked before the run
-    // still is.
-    struct sigaction before = {};
+    // still is. SIGUSR2, which the run blocks and raises first, comes as
+    // the first handler's C is left: were it to come later, outside the C
+    // call, it would end the process.
+    struct sigaction before = {}, second_before = {};
     sigaction(SIGUSR1, nullptr, &before);
+    sigaction(SIGUSR2, nullptr, &second_before);
     sigset_t window, mask_before;
     sigemptyset(&window);
     sigaddset(&window, SIGWINCH);
@@ -5605,12 +5608,16 @@ TEST(interp_a_signals_handler_that_is_a_rig_procedure) {
                                 "sigaction :: (signal: s32, action: *C_Sigaction, old: *C_Sigaction) -> s32 "
                                 "#foreign libc;\n"
                                 "raise :: (signal: s32) -> s32 #foreign libc;\n"
+                                "pthread_sigmask :: (how: s32, set: *void, old: *void) -> s32 #foreign libc;\n"
                                 "on_signal :: (signal: s32) #c_call { }\n"
                                 "raises :: () {\n"
                                 "    action : C_Sigaction;\n"
                                 "    action.handler = on_signal;\n"
                                 "    action.%s = %d;\n"
                                 "    sigaction(%d, *action, null);\n"
+                                "    sigaction(%d, *action, null);\n"
+                                "    pthread_sigmask(%d, *action.mask, null);\n"
+                                "    raise(%d);\n"
                                 "    raise(%d);\n"
                                 "}\n"
                                 "main :: () { }\n",
@@ -5619,10 +5626,10 @@ TEST(interp_a_signals_handler_that_is_a_rig_procedure) {
 #else
                                 "mask: [16]u64; flags: s32; pad: s32; restorer: *void;", "mask[0]",
 #endif
-                                1 << (SIGUSR2 - 1), SIGUSR1, SIGUSR1)));
+                                1 << (SIGUSR2 - 1), SIGUSR1, SIGUSR2, SIG_BLOCK, SIGUSR2, SIGUSR1)));
     Interp *in = interp_new(m);
     for (int i = 0; i < 2; i++) {
-        interp_test_fails_at(in, m, "raises", &a, INTERP_TEST_REFUSED, 10, 5);
+        interp_test_fails_at(in, m, "raises", &a, INTERP_TEST_REFUSED, 14, 5);
         sigset_t blocked;
         pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
         CHECK(!sigismember(&blocked, SIGUSR1));
@@ -5632,6 +5639,55 @@ TEST(interp_a_signals_handler_that_is_a_rig_procedure) {
     interp_free(in);
     arena_free(&a);
     sigaction(SIGUSR1, &before, nullptr);
+    sigaction(SIGUSR2, &second_before, nullptr);
+    pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
+}
+#endif
+
+#ifndef _WIN32
+TEST(interp_a_run_puts_back_the_signals_it_blocked) {
+    // The waiting thread blocks every signal (os_run_on_stack), so one the
+    // run's thread went on blocking would stay blocked for the whole
+    // process: Ctrl+C wouldn't stop rig for the rest of its work. Here a run
+    // blocks SIGINT and ends, then one does and fails. Within a run it's
+    // blocked, as the second call of pthread_sigmask, in the same run, sees.
+    // One this thread blocked before the runs still is.
+    sigset_t window, mask_before;
+    sigemptyset(&window);
+    sigaddset(&window, SIGWINCH);
+    pthread_sigmask(SIG_BLOCK, &window, &mask_before);
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a, string_cstr(&a, string_printf(&a,
+                                "Signal_Set :: struct { bits: [16]u64; }\n"
+                                "sigemptyset :: (set: *Signal_Set) -> s32 #foreign libc;\n"
+                                "sigaddset :: (set: *Signal_Set, signal: s32) -> s32 #foreign libc;\n"
+                                "sigismember :: (set: *Signal_Set, signal: s32) -> s32 #foreign libc;\n"
+                                "pthread_sigmask :: (how: s32, set: *Signal_Set, old: *Signal_Set) -> s32 "
+                                "#foreign libc;\n"
+                                "blocks :: () -> bool {\n"
+                                "    set : Signal_Set;\n"
+                                "    now : Signal_Set;\n"
+                                "    sigemptyset(*set);\n"
+                                "    sigaddset(*set, %d);\n"
+                                "    pthread_sigmask(%d, *set, null);\n"
+                                "    pthread_sigmask(%d, null, *now);\n"
+                                "    return sigismember(*now, %d) == 1;\n"
+                                "}\n"
+                                "zero := 0;\n"
+                                "fails :: () { blocks(); x := 1 / zero; }\n"
+                                "main :: () { }\n",
+                                SIGINT, SIG_BLOCK, SIG_BLOCK, SIGINT)));
+    Interp *in = interp_new(m);
+    for (int i = 0; i < 2; i++) {
+        if (i == 0) CHECK_EQ(interp_test_value_in(&a, in, m, "blocks"), 1);
+        else interp_test_fails_at(in, m, "fails", &a, "division by zero", 16, 32);
+        sigset_t blocked;
+        pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
+        CHECK(!sigismember(&blocked, SIGINT));
+        CHECK(sigismember(&blocked, SIGWINCH));
+    }
+    interp_free(in);
+    arena_free(&a);
     pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
 }
 #endif

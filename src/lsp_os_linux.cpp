@@ -483,10 +483,27 @@ struct Lsp_Check_Out {
 
 // The death signal's handler (lsp_os.h): only async-signal-safe calls. A
 // child that leads its group, as lsp_run_child starts it, kills the group,
-// itself with it; any other, run by hand or by a test, ends alone.
+// itself with it; any other, run by hand or by a test, ends alone. On macOS
+// kill returns before this process has died of it, so it's waited for, or
+// _exit's status could come first. sleep, not pause: a container's first
+// process never dies of its own SIGKILL, and must end here too.
 static void lsp_check_parent_gone(int) {
-    if (getpgrp() == getpid()) kill(0, SIGKILL);
+    if (getpgrp() == getpid()) {
+        kill(0, SIGKILL);
+        sleep(1);
+    }
     _exit(1);
+}
+
+// Takes the death signal, on a thread of its own, when the working thread
+// blocks it, as a #run's C may: the main thread blocks every signal while it
+// waits (os_run_on_stack), so rig lsp-check would run on for nobody. The C
+// may take the signal itself too, with sigwait or a handler of its own, so
+// the thread also looks every second whether the parent is still the
+// server, whose pid `data` is.
+static void lsp_check_watch_server(void *data) {
+    while (getppid() == (pid_t)(intptr_t)data) sleep(1);
+    lsp_check_parent_gone(0);
 }
 
 void lsp_export_server_pid() {
@@ -520,12 +537,25 @@ bool lsp_check_stdio(Lsp_Check_Out **out) {
     struct sigaction gone = {};
     gone.sa_handler = lsp_check_parent_gone;
     sigemptyset(&gone.sa_mask);
-    if (sigaction(SIGTERM, &gone, nullptr) != 0 || !os_signal_when_parent_ends(SIGTERM)) return false;
+    if (sigaction(SIGTERM, &gone, nullptr) != 0) return false;
+    // The other signals are the #run's, so the thread that takes this one
+    // blocks them. A thread starts with its creator's mask: they are
+    // blocked here first, as one that blocked them itself could take a
+    // signal before it did. The thread is started last: a server already
+    // gone is an error here.
+    sigset_t others, before;
+    sigfillset(&others);
+    sigdelset(&others, SIGTERM);
+    pthread_sigmask(SIG_SETMASK, &others, &before);
+    bool told = os_signal_when_parent_ends(SIGTERM);
     // An orphan's new parent is init, or a subreaper, so not always 1.
-    if (getppid() != server) {
+    if (told && getppid() != server) {
         errno = ESRCH;
-        return os_fail();
+        told = os_fail();
     }
+    told = told && lsp_thread_start(lsp_check_watch_server, (void *)(intptr_t)server);
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    if (!told) return false;
     fflush(stdout);
     int fd = fcntl(1, F_DUPFD_CLOEXEC, 3);
     if (fd < 0) return os_fail();
