@@ -3886,6 +3886,135 @@ TEST(a_while_a_jump_enters_goes_back_from_its_bodys_scope) {
     arena_free(&a);
 }
 
+// The IR of f in `source`, its debug information too.
+static String debug_f(Arena *a, const char *source) { return proc_ir(ir_print_debug(a, lower_source(a, source)), "f"); }
+
+TEST(a_while_goes_back_from_outside_a_scope_that_hides) {
+    // The jump back is at the `while` line, whose condition is outside the
+    // body: in the scope of an x the body declares, a debugger would show
+    // that x where the condition reads the outer one. So it's outside that
+    // scope, in y's (2nd while), or the loop's when the body's first local
+    // is the one that hides (3rd): gdb then stops at the entry only.
+    Arena a = arena_make();
+    String f = debug_f(&a,
+                       "f :: (n: int) -> int {\n"      // 1
+                       "    x := n;\n"                 // 2
+                       "    while x < 3 { x += 1; }\n"  // 3
+                       "    while x < 13 {\n"          // 4
+                       "        x += 1;\n"             // 5
+                       "        y := x * 2;\n"         // 6
+                       "        x := y;\n"             // 7
+                       "        z := x;\n"             // 8
+                       "    }\n"
+                       "    while x < 23 {\n"          // 10
+                       "        x := x;\n"             // 11
+                       "        z := x;\n"             // 12
+                       "    }\n"
+                       "    return x;\n"
+                       "}\n"
+                       "main :: () {}\n");
+    CHECK(contains(f, "  ; scope 1 in 0 at 2:5\n"
+                      "  ; scope 2 in 1 at 3:5\n"
+                      "  ; scope 3 in 1 at 4:5\n"
+                      "  ; scope 4 in 3 at 6:9\n"
+                      "  ; scope 5 in 4 at 7:9\n"
+                      "  ; scope 6 in 5 at 8:9\n"
+                      "  ; scope 7 in 1 at 10:5\n"
+                      "  ; scope 8 in 7 at 11:9\n"
+                      "  ; scope 9 in 8 at 12:9\n"));
+    CHECK(contains(f, "  jump b4  ; 4:5 s1\n"));
+    CHECK(contains(f, "  jump b4  ; 4:5 s4\n"));
+    CHECK(contains(f, "  jump b7  ; 10:5 s1\n"));
+    CHECK(contains(f, "  jump b7  ; 10:5 s7\n"));
+    arena_free(&a);
+}
+
+TEST(a_while_a_bodys_local_hides_a_field_from_goes_back_from_it) {
+    // A using parameter's field is a name the condition may read but a
+    // debugger shows no variable of. The jump back is outside the scope of a
+    // local that hides one, in y's (1st while); but when that is the body's
+    // first (2nd), in it, or gdb would stop at the entry only, and it is
+    // shown there, as it was before a local started a scope.
+    Arena a = arena_make();
+    String f = debug_f(&a,
+                       "P :: struct { x: int; }\n"     // 1
+                       "f :: (using p: *P) {\n"        // 2
+                       "    if x == 9 { x = 1; }\n"     // 3
+                       "    while x < 3 {\n"           // 4
+                       "        y := x;\n"             // 5
+                       "        x := y;\n"             // 6
+                       "        p.x += x;\n"           // 7
+                       "    }\n"
+                       "    while x < 6 {\n"           // 9
+                       "        x := x;\n"             // 10
+                       "        p.x += x;\n"           // 11
+                       "    }\n"
+                       "}\n"
+                       "main :: () {}\n");
+    CHECK(contains(f, "  ; scope 2 in 0 at 4:5\n"
+                      "  ; scope 3 in 2 at 5:9\n"
+                      "  ; scope 4 in 3 at 6:9\n"
+                      "  ; scope 5 in 0 at 9:5\n"
+                      "  ; scope 6 in 5 at 10:9\n"));
+    CHECK_EQ(count_of(f, "  ; 4:5 s3\n"), 1);
+    CHECK_EQ(count_of(f, "  ; 4:5 s4\n"), 0);
+    CHECK_EQ(count_of(f, "  ; 9:5 s6\n"), 1);
+    arena_free(&a);
+}
+
+TEST(a_while_the_code_before_it_falls_into_goes_back_in_its_scope) {
+    // The jump into a loop has no code of its own when its block has any,
+    // which the first block of a procedure with a stack slot has: LLVM keeps
+    // the slots in it (cb). A slot in any other block is no code there, so
+    // the jump into the while after `k` has code, and the one back is in y's
+    // scope. In deferred code, where the loop's scope declares y itself, gdb
+    // knows that scope, and the jump back stays in it, though z's is inside.
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a,
+                                "g := 0;\n"                    // 1
+                                "cb :: () #c_call {\n"         // 2
+                                "    while g < 3 {\n"          // 3
+                                "        y := g;\n"
+                                "        g = y + 1;\n"
+                                "    }\n"
+                                "}\n"
+                                "f :: () {\n"                  // 8
+                                "    if g == 3 { g = 0; }\n"
+                                "    k: int = ---;\n"          // 10
+                                "    while g < 3 {\n"          // 11
+                                "        y := g;\n"
+                                "        g = y + 1;\n"
+                                "    }\n"
+                                "    k = 1;\n"
+                                "}\n"
+                                "h :: () {\n"                  // 17
+                                "    defer {\n"
+                                "        if g == 3 { g = 0; }\n"
+                                "        while g < 3 {\n"      // 20
+                                "            y := g;\n"
+                                "            z := y;\n"
+                                "            g = z + 1;\n"
+                                "        }\n"
+                                "    }\n"
+                                "}\n"
+                                "main :: () {}\n");
+    String ir = ir_print_debug(&a, m);
+    String cb = proc_ir(ir, "cb");
+    CHECK(contains(cb, " in 2 at 4:9\n"));
+    CHECK(contains(cb, "  jump b1  ; 3:5 s0\n"));
+    CHECK(contains(cb, "  jump b1  ; 3:5 s1\n"));
+    String f = proc_ir(ir, "f");
+    CHECK(contains(f, "  ; scope 2 in 0 at 10:5\n"
+                      "  ; scope 3 in 2 at 11:5\n"
+                      "  ; scope 4 in 3 at 12:9\n"));
+    CHECK_EQ(count_of(f, "  ; 11:5 s4\n"), 1);
+    String h = proc_ir(ir, "h");
+    CHECK(contains(h, "  ; scope 3 in 1 at 20:9\n"
+                      "  ; scope 4 in 3 at 22:13\n"));
+    CHECK_EQ(count_of(h, "  ; 20:9 s4\n"), 0);
+    arena_free(&a);
+}
+
 TEST(the_end_of_a_body_is_its_brace) {
     // The return a body's end makes, or the unreachable where its end can't
     // be reached, is at the body's '}'; main's 0 too.
@@ -4051,6 +4180,50 @@ TEST(a_declaration_with_more_on_its_line_is_declared_before_it) {
                          "  ; var g int slot %8 in 4 at 6:5\n"));
     CHECK(contains(main, "  %0 = local i64  ; 4:5 s1\n"));
     CHECK(contains(main, "  store i64 %5, %4  ; 4:21 s1\n"));
+    arena_free(&a);
+}
+
+TEST(a_line_with_a_declaration_and_code_after_it_is_in_its_scope) {
+    // The scope of a declaration with more on its line starts before the
+    // line's first statement, not only its own code: at the call before x
+    // (3), at the if before y, z's too (4). A line of the declaration alone,
+    // or with it last, needs none before (5, 6), and one that hides a name
+    // is still declared at its end (8). In a block that starts on the line
+    // too, it starts before the block's first statement (7).
+    // All the names of one declaration are declared before its line too (9).
+    Arena a = arena_make();
+    String f = debug_f(&a,
+                       "two :: () -> int, int { return 1, 2; } g := 0;\n"  // 1
+                       "f :: (n: int) {\n"                         // 2
+                       "    two(); x := n; two();\n"               // 3
+                       "    if n == x { two(); } y := n; z := y; two();\n"  // 4
+                       "    two(); w := z;\n"                      // 5
+                       "    v := w;\n"                             // 6
+                       "    { two(); u := v; two(); }\n"           // 7
+                       "    two(); g := v; two();\n"               // 8
+                       "    k, m := two(); two();\n"               // 9
+                       "}\n"
+                       "main :: () {}\n");
+    CHECK(contains(f, "  ; scope 1 in 0 at 3:5\n"
+                      "  ; scope 2 in 1 at 4:5\n"
+                      "  ; scope 3 in 2 at 4:15\n"
+                      "  ; scope 4 in 2 at 5:12\n"
+                      "  ; scope 5 in 4 at 6:5\n"
+                      "  ; scope 6 in 5 at 7:5\n"
+                      "  ; scope 7 in 6 at 7:7\n"
+                      "  ; scope 8 in 5 at 8:12\n"
+                      "  ; scope 9 in 8 at 9:5\n"));
+    CHECK_EQ(count_of(f, "  ; scope "), 9);
+    CHECK_EQ(count_of(f, "  ; 3:5 s1\n"), 1);
+    CHECK_EQ(count_of(f, "  ; 3:20 s1\n"), 1);
+    CHECK(contains(f, " in 1 at 3:12\n"));
+    CHECK(contains(f, " in 2 at 4:26\n"));
+    CHECK(contains(f, " in 2 at 4:34\n"));
+    CHECK(contains(f, " in 7 at 7:14\n"));
+    CHECK(contains(f, " in 8 at 8:12\n"));
+    CHECK(contains(f, " in 9 at 9:5\n"));
+    CHECK(contains(f, " in 9 at 9:8\n"));
+    CHECK_EQ(count_of(f, "  ; 9:5 s8\n"), 0);
     arena_free(&a);
 }
 
@@ -6478,8 +6651,99 @@ TEST(deferred_code_is_in_the_scope_of_its_way_out) {
     arena_free(&a);
 }
 
-// The IR of f in `source`, its debug information too.
-static String debug_f(Arena *a, const char *source) { return proc_ir(ir_print_debug(a, lower_source(a, source)), "f"); }
+TEST(deferred_code_is_outside_the_scopes_that_hide_what_it_may_read) {
+    // A copy of deferred code is outside the scope of a name that hides one
+    // it may read, whatever that is: a using parameter's field (x), one
+    // reached through a using field (v) or an anonymous member (u), an
+    // instance's constant (N), and a constant naming a procedure, a body's
+    // (B) or the top level's (T). A debugger shows none of them as a
+    // variable, so the scope doesn't end the line's piece: x's, with more on
+    // its line, is still declared before it, and marks its scope even when
+    // the way out comes first there.
+    Arena a = arena_make();
+    const char *before = "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                         "Base :: struct { v: int; }\n"
+                         "P :: struct { x: int; using base: *Base; union { u: int; w: int; }; }\n"
+                         "T :: putchar;\n"
+                         "f :: (using p: *P, n: int) {\n"       // 5
+                         "    B :: putchar;\n"
+                         "    defer putchar(1);\n"              // 7
+                         "    y := n;\n";                       // 8
+    const char *names[] = {"x", "v", "u", "B", "T"};
+    for (s64 i = 0; i < 5; i++) {
+        String f = debug_f(&a, string_cstr(&a, string_printf(&a,
+                                                             "%s"
+                                                             "    if n == 1 {\n"
+                                                             "        %s := y;\n"      // 10
+                                                             "        z := %s;\n"
+                                                             "        return;\n"
+                                                             "    }\n"
+                                                             "}\n"
+                                                             "main :: () {}\n",
+                                                             before, names[i], names[i])));
+        CHECK(contains(f, "  ; scope 2 in 1 at 9:15\n"
+                          "  ; scope 3 in 2 at 10:9\n"
+                          "  ; scope 4 in 3 at 11:9\n"
+                          "  ; scope 5 in 2 at 7:11\n"));
+    }
+    // y hides nothing: the copy is in the way out's scope.
+    String f = debug_f(&a, joined(&a, before, "    if n == 1 {\n        q := y;\n        return;\n    }\n}\n"
+                                              "main :: () {}\n"));
+    CHECK(contains(f, "  ; scope 4 in 3 at 7:11\n"));
+    // On one line: one scope, before the if, and the copy outside it.
+    f = debug_f(&a, joined(&a, before, "    if n == 1 { return; } x := y; putchar(2);\n}\nmain :: () {}\n"));
+    CHECK(contains(f, "  ; scope 2 in 1 at 9:5\n"
+                      "  ; scope 3 in 2 at 9:15\n"
+                      "  ; scope 4 in 1 at 7:11\n"));
+    CHECK(contains(f, " in 2 at 9:27\n"));
+    // An instance's constant.
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                                                "g :: ($N: int, a: int) {\n"
+                                                "    defer putchar(cast(s32) N);\n"     // 3
+                                                "    if a == 1 {\n"
+                                                "        N := 5;\n"                     // 5
+                                                "        return;\n"
+                                                "    }\n"
+                                                "}\n"
+                                                "main :: () { g(3, 2); }\n"));
+    CHECK(contains(ir, "  ; scope 1 in 0 at 4:15\n"
+                       "  ; scope 2 in 1 at 5:9\n"
+                       "  ; scope 3 in 1 at 3:11\n"));
+    arena_free(&a);
+}
+
+TEST(a_constant_that_hides_a_name_not_shown_stays_in_its_blocks_scope) {
+    // A body's constant that hides a name no debugger shows, a using
+    // parameter's field, is in its block's scope, as one that hides nothing
+    // is; and since a debugger shows it all over that, a copy of deferred
+    // code is outside it, even at a way out before the constant, or when a
+    // taken #if holds it. (One that hides nothing: the copy is inside.)
+    Arena a = arena_make();
+    const char *lines = "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                        "P :: struct { x: int; }\n"
+                        "f :: (using p: P, n: int) {\n"
+                        "    defer putchar(cast(s32) x);\n"     // 4
+                        "    {\n"                               // 5
+                        "        if n == 1 { return; }\n"       // 6
+                        "        %s\n"                          // 7
+                        "        putchar(2);\n"
+                        "    }\n"
+                        "}\n"
+                        "main :: () {}\n";
+    const char *hiding[] = {"x :: 5;", "#if true { x :: 5; }"};
+    for (s64 i = 0; i < 2; i++) {
+        String f = debug_f(&a, string_cstr(&a, string_printf(&a, lines, hiding[i])));
+        CHECK(contains(f, "  ; scope 1 in 0 at 5:5\n"
+                          "  ; scope 2 in 1 at 6:19\n"
+                          "  ; scope 3 in 0 at 4:11\n"
+                          "  ; scope 4 in 0 at 4:11\n"));
+        CHECK(contains(f, "  ; var x int constant 5 in 1 at 7:"));
+    }
+    String f = debug_f(&a, string_cstr(&a, string_printf(&a, lines, "k :: 5;")));
+    CHECK(contains(f, "  ; scope 3 in 2 at 4:11\n"));
+    arena_free(&a);
+}
 
 TEST(deferred_code_is_outside_the_scopes_of_a_loop_a_case_and_a_push) {
     // The names a block declares by itself hide one the same way: a tagged

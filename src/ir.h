@@ -168,7 +168,7 @@
 //   scope of its own, at the statement, inside the scope of the way out it
 //   runs at, so what each copy declares is a variable of its own, and so a
 //   debugger shows there what it shows at the way out; but outside a scope
-//   that hides a name the defer sees (Ir_Scope.hides). And a declaration of
+//   that hides a name the defer may read (Ir_Hides). And a declaration of
 //   a local starts a scope of its own, inside the current one, from its end
 //   to its block's end, and the names it declares are in it: a name is
 //   visible only from the end of its declaration (spec 4.7), but a debugger
@@ -243,8 +243,8 @@
 //   every untyped integer constant fits), an untyped float's float64 (its
 //   value is a double's: as a float32, 0.1 would show 0.100000001), null's
 //   *void. A body's constant that hides a name a debugger shows starts a
-//   scope of its own, as a variable does (above); one that hides nothing
-//   stays in its block's scope, over all of the block, even after a
+//   scope of its own, as a variable does (above); one that hides no such
+//   name stays in its block's scope, over all of the block, even after a
 //   declaration that started one: it has its value before the program
 //   runs, so there's no moment to show it wrong, it needs no code where it's
 //   declared, and a scope started there may have none (so a constant that
@@ -538,6 +538,15 @@ struct Ir_Param {
     s64 address_count = 0;
 };
 
+// What a name declared in a scope hides of those the program can use as a
+// value, or call, in the scope around it.
+enum Ir_Hides {
+    HIDES_NOTHING,
+    HIDES_UNSHOWN,  // one a debugger shows nothing by: a using parameter's field, an instance's
+                    // constant ($N), a constant naming a procedure
+    HIDES_SHOWN,    // one a debugger shows: a global, a parameter, a local, a constant, a procedure
+};
+
 // A lexical block of a procedure (see "Debug information" above): the part
 // of its code where the variables it declares are visible. The body is
 // scope 0; the others are numbered in the order their code comes, each
@@ -547,8 +556,8 @@ struct Ir_Scope {
     Position pos;  // where it starts: its '{', a loop's `for` or `while`, the
                    // declaration that starts it, or, for a copy of
                    // deferred code, the deferred statement (its first token)
-    bool hides = false;     // a name declared in it hides one the scope around it sees: a copy of
-                            // deferred code from outside it isn't put in it (lower.cpp's
+    Ir_Hides hides = HIDES_NOTHING;  // the most a name declared in it does: a copy of deferred code
+                            // from outside it isn't put in it when one hides any (lower.cpp's
                             // scope_of_copy)
     bool of_local = false;  // a local's declaration that hides nothing started it: optimised code
                             // is described without it (llvm_backend.cpp's begin_procedure_debug_info)

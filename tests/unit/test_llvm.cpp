@@ -2541,21 +2541,23 @@ TEST(llvm_optimised_locals_are_their_blocks) {
     // block its declaration starts: LLVM's records of its values say where
     // it has one, and those outside its scope would be lost
     // (begin_procedure_debug_info). A block of the source is one still, and
-    // so is what follows a declaration that hides a name (the inner x's).
+    // so is what follows a declaration that hides a name, one a debugger
+    // shows (the inner x's) or not (put's).
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
-                                "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                                "putchar :: (c: s32) -> s32 #foreign libc; put :: putchar;\n"
                                 "main :: () {\n"
                                 "    x := putchar(1);\n"
-                                "    y := putchar(x);\n"
+                                "    y := put(x);\n"
                                 "    {\n"
                                 "        x := putchar(y);\n"
                                 "        putchar(x);\n"
                                 "    }\n"
+                                "    put := putchar(2);\n"
                                 "}\n");
     for (int t = 0; t < TARGET_COUNT; t++) {
         if (!target_is_built((Target)t)) continue;
-        CHECK_EQ(count_of(llvm_text(&a, m, (Target)t), "!DILexicalBlock("), 4);
+        CHECK_EQ(count_of(llvm_text(&a, m, (Target)t), "!DILexicalBlock("), 5);
         String text = {}, error = {};
         CHECK(llvm_ir_text(&a, m, (Target)t, &text, &error, true));
         String main = defined_node(line_with(text, "!DISubprogram(name: \"main\""));
@@ -2563,6 +2565,7 @@ TEST(llvm_optimised_locals_are_their_blocks) {
         CHECK(!contains(text, "line: 3, column: 5)"));
         CHECK(!contains(text, "line: 4, column: 5)"));
         CHECK(contains(text, "line: 6, column: 9)"));
+        CHECK(contains(text, "line: 9, column: 5)"));
     }
     arena_free(&a);
 }
