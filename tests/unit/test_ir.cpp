@@ -3854,61 +3854,24 @@ TEST(checks_fail_at_their_place) {
     arena_free(&a);
 }
 
-TEST(a_while_a_jump_enters_goes_back_from_its_bodys_scope) {
-    // gdb keeps one place of a line per block that declares a variable. The
-    // first while is entered from the code before it: its test, in its
-    // scope, is the line's first place, where every iteration stops. The
-    // jump into the second is alone in its block, after the first, and has
-    // code of its own, the first place, which runs once: the jump back is in
-    // k's scope, a second place.
-    Arena a = arena_make();
-    String main = proc_ir(ir_print_debug(&a, lower_source(&a,
-                                                          "main :: () {\n"
-                                                          "    i := 0;\n"
-                                                          "    while i < 3 {\n"
-                                                          "        j := i;\n"
-                                                          "        i = j + 1;\n"
-                                                          "    }\n"
-                                                          "    while i < 6 {\n"
-                                                          "        k := i;\n"
-                                                          "        i = k + 1;\n"
-                                                          "    }\n"
-                                                          "}\n")),
-                          "main");
-    CHECK(contains(main, "  ; scope 2 in 1 at 3:5\n"
-                         "  ; scope 3 in 2 at 4:9\n"
-                         "  ; scope 4 in 1 at 7:5\n"
-                         "  ; scope 5 in 4 at 8:9\n"));
-    CHECK(contains(main, "  jump b1  ; 3:5 s1\n"));
-    CHECK(contains(main, "  jump b1  ; 3:5 s2\n"));
-    CHECK(contains(main, "  jump b4  ; 7:5 s1\n"));
-    CHECK(contains(main, "  jump b4  ; 7:5 s5\n"));
-    arena_free(&a);
-}
-
 // The IR of f in `source`, its debug information too.
 static String debug_f(Arena *a, const char *source) { return proc_ir(ir_print_debug(a, lower_source(a, source)), "f"); }
 
-TEST(a_while_goes_back_from_outside_a_scope_that_hides) {
-    // The jump back is at the `while` line, whose condition is outside the
-    // body: in the scope of an x the body declares, a debugger would show
-    // that x where the condition reads the outer one. So it's outside that
-    // scope, in y's (2nd while), or the loop's when the body's first local
-    // is the one that hides (3rd): gdb then stops at the entry only.
+TEST(a_while_goes_back_in_its_own_scope) {
+    // A while's test and the jump back to it, at the `while` line, are in
+    // the loop's scope, whatever its body declares (y, or an x that hides
+    // the one the condition reads) and however it's entered: from the code
+    // before it, or by a jump alone in its block, after another loop. Only
+    // the jump into it is in the scope around it.
     Arena a = arena_make();
     String f = debug_f(&a,
                        "f :: (n: int) -> int {\n"      // 1
                        "    x := n;\n"                 // 2
                        "    while x < 3 { x += 1; }\n"  // 3
                        "    while x < 13 {\n"          // 4
-                       "        x += 1;\n"             // 5
-                       "        y := x * 2;\n"         // 6
-                       "        x := y;\n"             // 7
-                       "        z := x;\n"             // 8
-                       "    }\n"
-                       "    while x < 23 {\n"          // 10
-                       "        x := x;\n"             // 11
-                       "        z := x;\n"             // 12
+                       "        y := x * 2;\n"         // 5
+                       "        x := y;\n"             // 6
+                       "        z := x;\n"             // 7
                        "    }\n"
                        "    return x;\n"
                        "}\n"
@@ -3916,102 +3879,15 @@ TEST(a_while_goes_back_from_outside_a_scope_that_hides) {
     CHECK(contains(f, "  ; scope 1 in 0 at 2:5\n"
                       "  ; scope 2 in 1 at 3:5\n"
                       "  ; scope 3 in 1 at 4:5\n"
-                      "  ; scope 4 in 3 at 6:9\n"
-                      "  ; scope 5 in 4 at 7:9\n"
-                      "  ; scope 6 in 5 at 8:9\n"
-                      "  ; scope 7 in 1 at 10:5\n"
-                      "  ; scope 8 in 7 at 11:9\n"
-                      "  ; scope 9 in 8 at 12:9\n"));
+                      "  ; scope 4 in 3 at 5:9\n"
+                      "  ; scope 5 in 4 at 6:9\n"
+                      "  ; scope 6 in 5 at 7:9\n"));
+    CHECK_EQ(count_of(f, "  ; scope "), 6);
+    CHECK(contains(f, "  jump b1  ; 3:5 s1\n"));
+    CHECK(contains(f, "  jump b1  ; 3:5 s2\n"));
     CHECK(contains(f, "  jump b4  ; 4:5 s1\n"));
-    CHECK(contains(f, "  jump b4  ; 4:5 s4\n"));
-    CHECK(contains(f, "  jump b7  ; 10:5 s1\n"));
-    CHECK(contains(f, "  jump b7  ; 10:5 s7\n"));
-    arena_free(&a);
-}
-
-TEST(a_while_a_bodys_local_hides_a_field_from_goes_back_from_it) {
-    // A using parameter's field is a name the condition may read but a
-    // debugger shows no variable of. The jump back is outside the scope of a
-    // local that hides one, in y's (1st while); but when that is the body's
-    // first (2nd), in it, or gdb would stop at the entry only, and it is
-    // shown there, as it was before a local started a scope.
-    Arena a = arena_make();
-    String f = debug_f(&a,
-                       "P :: struct { x: int; }\n"     // 1
-                       "f :: (using p: *P) {\n"        // 2
-                       "    if x == 9 { x = 1; }\n"     // 3
-                       "    while x < 3 {\n"           // 4
-                       "        y := x;\n"             // 5
-                       "        x := y;\n"             // 6
-                       "        p.x += x;\n"           // 7
-                       "    }\n"
-                       "    while x < 6 {\n"           // 9
-                       "        x := x;\n"             // 10
-                       "        p.x += x;\n"           // 11
-                       "    }\n"
-                       "}\n"
-                       "main :: () {}\n");
-    CHECK(contains(f, "  ; scope 2 in 0 at 4:5\n"
-                      "  ; scope 3 in 2 at 5:9\n"
-                      "  ; scope 4 in 3 at 6:9\n"
-                      "  ; scope 5 in 0 at 9:5\n"
-                      "  ; scope 6 in 5 at 10:9\n"));
-    CHECK_EQ(count_of(f, "  ; 4:5 s3\n"), 1);
-    CHECK_EQ(count_of(f, "  ; 4:5 s4\n"), 0);
-    CHECK_EQ(count_of(f, "  ; 9:5 s6\n"), 1);
-    arena_free(&a);
-}
-
-TEST(a_while_the_code_before_it_falls_into_goes_back_in_its_scope) {
-    // The jump into a loop has no code of its own when its block has any,
-    // which the first block of a procedure with a stack slot has: LLVM keeps
-    // the slots in it (cb). A slot in any other block is no code there, so
-    // the jump into the while after `k` has code, and the one back is in y's
-    // scope. In deferred code, where the loop's scope declares y itself, gdb
-    // knows that scope, and the jump back stays in it, though z's is inside.
-    Arena a = arena_make();
-    Ir_Module *m = lower_source(&a,
-                                "g := 0;\n"                    // 1
-                                "cb :: () #c_call {\n"         // 2
-                                "    while g < 3 {\n"          // 3
-                                "        y := g;\n"
-                                "        g = y + 1;\n"
-                                "    }\n"
-                                "}\n"
-                                "f :: () {\n"                  // 8
-                                "    if g == 3 { g = 0; }\n"
-                                "    k: int = ---;\n"          // 10
-                                "    while g < 3 {\n"          // 11
-                                "        y := g;\n"
-                                "        g = y + 1;\n"
-                                "    }\n"
-                                "    k = 1;\n"
-                                "}\n"
-                                "h :: () {\n"                  // 17
-                                "    defer {\n"
-                                "        if g == 3 { g = 0; }\n"
-                                "        while g < 3 {\n"      // 20
-                                "            y := g;\n"
-                                "            z := y;\n"
-                                "            g = z + 1;\n"
-                                "        }\n"
-                                "    }\n"
-                                "}\n"
-                                "main :: () {}\n");
-    String ir = ir_print_debug(&a, m);
-    String cb = proc_ir(ir, "cb");
-    CHECK(contains(cb, " in 2 at 4:9\n"));
-    CHECK(contains(cb, "  jump b1  ; 3:5 s0\n"));
-    CHECK(contains(cb, "  jump b1  ; 3:5 s1\n"));
-    String f = proc_ir(ir, "f");
-    CHECK(contains(f, "  ; scope 2 in 0 at 10:5\n"
-                      "  ; scope 3 in 2 at 11:5\n"
-                      "  ; scope 4 in 3 at 12:9\n"));
-    CHECK_EQ(count_of(f, "  ; 11:5 s4\n"), 1);
-    String h = proc_ir(ir, "h");
-    CHECK(contains(h, "  ; scope 3 in 1 at 20:9\n"
-                      "  ; scope 4 in 3 at 22:13\n"));
-    CHECK_EQ(count_of(h, "  ; 20:9 s4\n"), 0);
+    CHECK(contains(f, "  jump b4  ; 4:5 s3\n"));
+    CHECK_EQ(count_of(f, "  jump b4  ; "), 2);
     arena_free(&a);
 }
 
@@ -6556,10 +6432,9 @@ TEST(deferred_code_is_at_its_own_lines) {
     // The deferred block declares t, and is copied at the return and at the
     // body's '}': each copy has its own slot, in its own scope, at the
     // deferred statement's '{', inside the scope of its way out, the if's
-    // block and the body's. t, the first local in it, is in that scope
-    // itself, or gdb would keep one place of its line for two copies in
-    // one block (start_scope). Each copy's instructions are at their own
-    // lines: putchar(t), a load and a call, twice.
+    // block and the body's, and t, as any local, starts one at its end in
+    // each. Each copy's instructions are at their own lines: putchar(t), a
+    // load and a call, twice.
     Arena a = arena_make();
     String f = proc_ir(ir_print_debug(&a, lower_source(&a,
                                                        "putchar :: (c: s32) -> s32 #foreign libc;\n"
@@ -6574,46 +6449,15 @@ TEST(deferred_code_is_at_its_own_lines) {
                        "f");
     CHECK(contains(f, "  ; scope 1 in 0 at 7:14\n"
                       "  ; scope 2 in 1 at 3:11\n"
-                      "  ; scope 3 in 0 at 3:11\n"));
-    CHECK(contains(f, "  ; var t s32 slot %3 in 2 at 4:9\n"));
-    CHECK(contains(f, "  ; var t s32 slot %7 in 3 at 4:9\n"));
+                      "  ; scope 3 in 2 at 4:9\n"
+                      "  ; scope 4 in 0 at 3:11\n"
+                      "  ; scope 5 in 4 at 4:9\n"));
+    CHECK(contains(f, "  ; var t s32 slot %3 in 3 at 4:9\n"));
+    CHECK(contains(f, "  ; var t s32 slot %7 in 5 at 4:9\n"));
     CHECK_EQ(count_of(f, "; var t s32 "), 2);
     CHECK_EQ(count_of(f, "; 5:9 s"), 4);
-    CHECK_EQ(count_of(f, "; 5:9 s2\n"), 2);
     CHECK_EQ(count_of(f, "; 5:9 s3\n"), 2);
-    arena_free(&a);
-}
-
-TEST(a_deferred_block_declares_its_first_local) {
-    // In a copy of deferred code, a block's first local is in the block's
-    // own scope, so that gdb keeps a place of each of its lines for each
-    // copy (start_scope): t in the copy's, w in the loop's, whose jumps to
-    // its test then stay in its scope. The second starts one at its end, as
-    // any local does (u).
-    Arena a = arena_make();
-    String f = proc_ir(ir_print_debug(&a, lower_source(&a,
-                                                       "f :: (n: int) {\n"             // 1
-                                                       "    defer {\n"                 // 2
-                                                       "        t := n;\n"             // 3
-                                                       "        u := t;\n"             // 4
-                                                       "        if u == 1 { t = 1; }\n" // 5
-                                                       "        while t < 9 {\n"       // 6
-                                                       "            w := t;\n"         // 7
-                                                       "            t = w + u;\n"      // 8
-                                                       "        }\n"
-                                                       "    }\n"
-                                                       "}\n"
-                                                       "main :: () {}\n")),
-                       "f");
-    CHECK(contains(f, "  ; scope 1 in 0 at 2:11\n"
-                      "  ; scope 2 in 1 at 4:9\n"
-                      "  ; scope 3 in 2 at 5:19\n"
-                      "  ; scope 4 in 2 at 6:9\n"));
-    CHECK_EQ(count_of(f, "  ; scope "), 4);
-    CHECK(contains(f, " in 1 at 3:9\n"));
-    CHECK(contains(f, " in 2 at 4:9\n"));
-    CHECK(contains(f, " in 4 at 7:13\n"));
-    CHECK_EQ(count_of(f, "  ; 6:9 s2\n"), 1);  // the jump into the loop
+    CHECK_EQ(count_of(f, "; 5:9 s5\n"), 2);
     arena_free(&a);
 }
 
@@ -6839,39 +6683,6 @@ TEST(a_name_that_hides_one_past_the_limit_keeps_deferred_code_outside) {
     arena_free(&a);
 }
 
-TEST(only_deferred_code_keeps_a_blocks_first_local_in_its_scope) {
-    // The rule of a_deferred_block_declares_its_first_local: a local that
-    // hides a name starts a scope there too (x), its initializer reading the
-    // other; and after a deferred copy, one nested in another or not, the
-    // code around goes on by its own rule (t still first in its copy; b in a
-    // scope of its own).
-    Arena a = arena_make();
-    String f = debug_f(&a,
-                       "g := 0;\n"                             // 1
-                       "f :: (x: int) {\n"                     // 2
-                       "    defer {\n"                         // 3
-                       "        { defer g = 1; }\n"            // 4
-                       "        t := g;\n"                     // 5
-                       "        { x := x + t; g = x; }\n"      // 6
-                       "    }\n"
-                       "    { defer g = 2; }\n"                // 8
-                       "    b := x;\n"                         // 9
-                       "}\n"
-                       "main :: () {}\n");
-    CHECK(contains(f, "  ; scope 1 in 0 at 8:5\n"
-                      "  ; scope 2 in 1 at 8:13\n"
-                      "  ; scope 3 in 0 at 9:5\n"
-                      "  ; scope 4 in 3 at 3:11\n"
-                      "  ; scope 5 in 4 at 4:9\n"
-                      "  ; scope 6 in 5 at 4:17\n"
-                      "  ; scope 7 in 4 at 6:9\n"
-                      "  ; scope 8 in 7 at 6:11\n"));
-    CHECK(contains(f, " in 3 at 9:5\n"));
-    CHECK(contains(f, " in 4 at 5:9\n"));
-    CHECK(contains(f, " in 8 at 6:11\n"));
-    arena_free(&a);
-}
-
 TEST(a_deferred_statement_that_is_not_a_block_is_a_block_for_defer) {
     // defer defer g();: the copy of the outer defer, at the body's one way
     // out, registers the inner one under its own mark, and runs it as it
@@ -6890,8 +6701,9 @@ TEST(a_deferred_statement_that_is_not_a_block_is_a_block_for_defer) {
     CHECK_EQ(count_of(f, "call @h()"), 1);
     CHECK(index_of(f, "call @g()") < index_of(f, "call @h()"));
     // A deferred #if whose branch declares m, copied at the return and at
-    // the '}': each copy's m is a variable of its own, in that copy's scope,
-    // and so is each copy's M, a constant (the copy's scope is its block's).
+    // the '}': each copy's m is a variable of its own, its scope started in
+    // that copy's, and so is each copy's M, a constant, in the copy's scope
+    // (its block's).
     String k = proc_ir(ir_print_debug(&a, lower_source(&a,
                                                        "k :: (early: bool) {\n"
                                                        "    defer #if true { m := 1; M :: 2; }\n"
@@ -6900,12 +6712,14 @@ TEST(a_deferred_statement_that_is_not_a_block_is_a_block_for_defer) {
                                                        "main :: () {}\n")),
                        "k");
     CHECK(contains(k, "  ; scope 2 in 1 at 2:11\n"
-                      "  ; scope 3 in 0 at 2:11\n"));
+                      "  ; scope 3 in 2 at 2:22\n"
+                      "  ; scope 4 in 0 at 2:11\n"
+                      "  ; scope 5 in 4 at 2:22\n"));
     CHECK_EQ(count_of(k, "; var m int "), 2);
-    CHECK(contains(k, "  ; var m int slot %3 in 2 at 2:22\n"));
-    CHECK(contains(k, "  ; var m int slot %5 in 3 at 2:22\n"));
+    CHECK(contains(k, "  ; var m int slot %3 in 3 at 2:22\n"));
+    CHECK(contains(k, "  ; var m int slot %5 in 5 at 2:22\n"));
     CHECK(contains(k, "  ; var M int constant 2 in 2 at 2:30\n"));
-    CHECK(contains(k, "  ; var M int constant 2 in 3 at 2:30\n"));
+    CHECK(contains(k, "  ; var M int constant 2 in 4 at 2:30\n"));
     arena_free(&a);
 }
 

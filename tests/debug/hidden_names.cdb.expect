@@ -1,6 +1,5 @@
 24:         putchar(66);
 20:     while x < 13 {
-y = 0n24
 x = 0n12
 int64 0n12
 33:         putchar(cast(s32) (x - 430));
@@ -12,3 +11,4 @@ Couldn't resolve error at 'late'
 53:     putchar(69); late := n; putchar(cast(s32) (57 + late));
 54: }
 int64 0n13
+!y = 0n

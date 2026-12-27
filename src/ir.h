@@ -176,15 +176,15 @@
 //   declaration's code is in the scope around. So a debugger never shows a
 //   local before the program has given it its value, and where an inner
 //   block declares x again, it shows the outer x until the declaration, the
-//   inner one from there to the block's end, and the outer one after. Three
+//   inner one from there to the block's end, and the outer one after. Two
 //   kinds of declaration start none at their end: one with more code after
 //   it on its line, a debugger's smallest step, which would have its line's
-//   code in two scopes (lower.cpp's declares_at_line); the first of a block
-//   in a copy of deferred code, or gdb would stop at the lines up to it in
-//   the first copy only; and one that would be nested too deeply
-//   (start_scope says why, for both). A constant's starts one only when it
-//   hides a name a debugger shows (a global, a parameter, a local, a
-//   constant: "Constants" below, a procedure).
+//   code in two scopes (lower.cpp's declares_at_line); and one that would
+//   be nested too deeply (start_scope says why). A constant's starts one
+//   only when it hides a name a debugger shows (a global, a parameter, a
+//   local, a constant: "Constants" below, a procedure). So a block or a
+//   loop may declare nothing in its own scope, which gdb needs to know
+//   (llvm_backend.cpp's mark_scopes).
 // - Variables (Ir_Var): every parameter, local, iterator and it_index, by
 //   name, with its Rig type, its scope, and where it lives: a local or a
 //   scalar parameter in its stack slot (an IR_LOCAL; a parameter's is stored
@@ -559,10 +559,8 @@ struct Ir_Scope {
     Ir_Hides hides = HIDES_NOTHING;  // the most a name declared in it does: a copy of deferred code
                             // from outside it isn't put in it when one hides any (lower.cpp's
                             // scope_of_copy)
-    bool of_local = false;  // a local's declaration that hides no name a debugger shows started it:
-                            // optimised code is described without it (llvm_backend.cpp's
-                            // begin_procedure_debug_info)
-    bool has_local = false; // a local is declared in it, not only in the scopes inside it
+    bool of_loop = false;   // it's a loop's
+    bool of_declaration = false;  // a declaration started it, rather than a block or a loop
     s32 reached = -1;       // for a copy of deferred code, the scope its defer was reached in, which
                             // it's inside in optimised code; -1 for any other
     s32 declarations = 0;   // the scopes declarations started among it and those around it

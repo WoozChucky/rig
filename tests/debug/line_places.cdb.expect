@@ -1,0 +1,18 @@
+28:         a := i;
+int64 0n0
+Couldn't resolve error at 'a'
+29:         i += 1;
+int64 0n0
+27:     putchar(65); while i < 2 {
+Couldn't resolve error at 'a'
+34:         b := i;
+35:         putchar(66);
+b = 0n3
+i = 0n3
+31:     while i < 5 {
+Couldn't resolve error at 'b'
+22:     putchar(67);
+16:         t := 60 + n;
+int64 0n6
+17:         putchar(cast(s32) t);
+t = 0n63

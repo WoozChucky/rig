@@ -2584,6 +2584,65 @@ TEST(llvm_optimised_locals_are_their_blocks) {
     arena_free(&a);
 }
 
+TEST(llvm_blocks_that_declare_nothing_are_kept_for_gdb) {
+    // For DWARF, a loop's lexical block, and any other with a declaration's
+    // in it, declares a type, block$, when it declares nothing else: LLVM
+    // would leave it out, and gdb needs it (mark_scopes). So the while does
+    // here with a local in its body (4) and without (8), the block (11), and
+    // each of the deferred block's two copies (3); not the for loop, which
+    // declares its iterator (15), the while with a constant (18), the block
+    // with nothing declared in it (22), a local's block or the subprogram.
+    // Nor does any for CodeView, or optimised.
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a,
+                                "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                                "main :: () {\n"
+                                "    defer { d := 1; putchar(cast(s32) d); }\n"    // 3
+                                "    while putchar(1) == 1 {\n"                    // 4
+                                "        w := 1;\n"
+                                "        putchar(cast(s32) w);\n"
+                                "    }\n"
+                                "    while putchar(2) == 1 {\n"                    // 8
+                                "        putchar(3);\n"
+                                "    }\n"
+                                "    {\n"                                          // 11
+                                "        b := 1;\n"
+                                "        putchar(cast(s32) b);\n"
+                                "    }\n"
+                                "    for 1..2 {\n"                                 // 15
+                                "        putchar(cast(s32) it);\n"
+                                "    }\n"
+                                "    while putchar(4) == 1 {\n"                    // 18
+                                "        C :: 5;\n"
+                                "        putchar(C);\n"
+                                "    }\n"
+                                "    if putchar(5) == 1 { return; }\n"             // 22
+                                "}\n");
+    const char *marked[] = {"line: 4, column: 5)", "line: 8, column: 5)", "line: 11, column: 5)"};
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
+        String text = {}, error = {};
+        CHECK(llvm_ir_text(&a, m, (Target)t, &text, &error, true));
+        CHECK(!contains(text, "\"block$\""));
+        text = llvm_text(&a, m, (Target)t);
+        if ((Target)t == TARGET_WINDOWS_X64) {
+            CHECK(!contains(text, "\"block$\""));
+            continue;
+        }
+        CHECK_EQ(count_of(text, "!DIDerivedType(tag: DW_TAG_typedef, name: \"block$\", scope: "), 5);
+        for (s64 i = 0; i < 3; i++) {
+            String block = defined_node(line_with(text, marked[i]));
+            String type = line_with(text, string_cstr(&a, string_printf(&a, "name: \"block$\", scope: " STR_FMT ",",
+                                                                        STR_ARG(block))));
+            CHECK(contains(type, "baseType: null)"));
+            // LLVM keeps the block only when the subprogram retains the type.
+            String kept = attached(&a, line_with(text, "!DISubprogram(name: \"main\""), "retainedNodes:");
+            CHECK(contains(node_line(&a, text, kept), string_cstr(&a, defined_node(type))));
+        }
+    }
+    arena_free(&a);
+}
+
 // The source of the tests of procedures taking and returning aggregates.
 static const char *AGGREGATE_CALLS = "Pair :: struct { a: int; b: int; }\n"
                                      "make :: (n: int) -> Pair { return Pair.{n, n}; }\n"

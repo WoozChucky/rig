@@ -1,10 +1,10 @@
 // The names a debugger shows where a local hides one the code reads
 // (bin/run-tests runs it under gdb with hidden_names.gdb and under cdb with
-// hidden_names.cdb). At `grow`'s `while` line, on the way back from the
-// body, the condition reads the outer x, and a debugger shows that one,
-// not the body's; y, which hides nothing, is shown as it was. In `leave`,
-// the deferred line reads p.x, a field of the using parameter, and the x
-// its block declares isn't shown there (cdb lists it, with no value). On `main`'s line of three
+// hidden_names.cdb). At `grow`'s `while` line, whose code is in the loop's
+// block, the condition reads the outer x, and a debugger shows that one, not
+// the body's, and no local of the body. In `leave`, the deferred line reads
+// p.x, a field of the using parameter, and the x its block declares isn't
+// shown there (cdb lists it, with no value). On `main`'s line of three
 // statements, `late` is shown from the line's start, not from the line
 // before it. And gdb stops at `count`'s `while`, a procedure's first code,
 // once an iteration (spec 10.7).

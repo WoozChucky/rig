@@ -19,6 +19,8 @@ continue
 expression -- g
 continue
 expression -- g
+continue
+expression -- g
 breakpoint set --file hidden_names.rig --line 52
 continue
 expression -- late

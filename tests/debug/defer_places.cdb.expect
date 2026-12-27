@@ -3,6 +3,7 @@
 15:         putchar(10);
 int64 0n9
 16:         t := id(p);
+Couldn't resolve error at 't'
 Couldn't resolve error at 'u'
 17:         u := t * 2;
 int64 0n3

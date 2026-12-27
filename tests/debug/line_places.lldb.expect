@@ -1,0 +1,106 @@
+line_places`main
+at line_places.rig:27
+-> 27
+putchar(65); while i < 2 {
+= 0
+line_places`main
+at line_places.rig:27
+-> 27
+putchar(65); while i < 2 {
+= 0
+line_places`main
+at line_places.rig:27
+-> 27
+putchar(65); while i < 2 {
+= 1
+line_places`main
+at line_places.rig:27
+-> 27
+putchar(65); while i < 2 {
+= 2
+line_places`main
+at line_places.rig:31
+-> 31
+while i < 5 {
+= 2
+line_places`main
+at line_places.rig:31
+-> 31
+while i < 5 {
+= 2
+line_places`main
+at line_places.rig:31
+-> 31
+while i < 5 {
+= 3
+line_places`main
+at line_places.rig:31
+-> 31
+while i < 5 {
+= 4
+line_places`main
+at line_places.rig:31
+-> 31
+while i < 5 {
+= 5
+line_places`main
+at line_places.rig:37
+-> 37
+while i < 7 {
+= 5
+line_places`main
+at line_places.rig:37
+-> 37
+while i < 7 {
+= 5
+line_places`main
+at line_places.rig:37
+-> 37
+while i < 7 {
+= 6
+line_places`main
+at line_places.rig:37
+-> 37
+while i < 7 {
+= 7
+line_places`main
+at line_places.rig:41
+-> 41
+while i < 9 {
+= 7
+line_places`main
+at line_places.rig:41
+-> 41
+while i < 9 {
+= 7
+line_places`main
+at line_places.rig:41
+-> 41
+while i < 9 {
+= 8
+line_places`main
+at line_places.rig:41
+-> 41
+while i < 9 {
+= 9
+line_places`main
+at line_places.rig:50
+-> 50
+} else { e := i;
+= 9
+use of undeclared identifier 'e'
+line_places`late(context=0x
+n=1) at line_places.rig:16
+-> 16
+t := 60 + n;
+(long) t = 2
+line_places`late(context=0x
+n=2) at line_places.rig:16
+-> 16
+t := 60 + n;
+(long) t = 4
+line_places`late(context=0x
+n=3) at line_places.rig:16
+-> 16
+t := 60 + n;
+(long) t = 6

@@ -518,7 +518,6 @@ struct Loop {
     Array<s32> breaks;
     Array<s32> continues;
     s64 defers;  // l->defers.count when the loop's body began: what a break or continue leaves
-    s32 end_scope;  // the scope the end of its body is in: its last declaration's, or the loop's own
 };
 
 // A slot of the procedure being lowered that statements share for their
@@ -679,7 +678,6 @@ struct Lowering {
     s32 last_line;            // the line of the last instruction emitted; the body's '{', before its first
     s32 next_line;            // while a declaration is lowered, the line of the code after it: the next
                               // statement with code's, or its block's '}' (declares_at_line)
-    bool in_copy;             // a copy of deferred code is being lowered (lower_deferred)
     s32 scope;                // an index in proc->scopes; -1 in the procedures the compiler makes
     s32 block_scope;          // the scope of the block whose statements are being lowered (lower_block),
                               // which a declaration's doesn't replace: where a constant that
@@ -873,23 +871,13 @@ static const s32 MAX_DECLARATION_SCOPES = 1000;
 // constant's (ir.h's "Scopes"), and makes it current, until the end of the
 // declaration's block. Past MAX_DECLARATION_SCOPES the current scope stays,
 // and what's declared is in it: a debugger shows it from that scope's start.
-//
-// In a copy of deferred code, so does a block's until a local is declared in
-// it, unless that hides a name a debugger shows. gdb keeps one place of a
-// line per lexical block, and LLVM writes one only for a scope that declares
-// a variable itself: with none, the block's lines up to the declaration
-// would be, for gdb, in the block around the copy, as another copy's are
-// when both ways out are in it, and a breakpoint there would stop in the
-// first copy only.
-static void start_scope(Lowering *l, Position pos, Ir_Hides hides, bool of_local) {
-    Ir_Scope *around = &l->proc->scopes[l->scope];
-    bool first_in_copy = l->in_copy && of_local && hides != HIDES_SHOWN && !around->has_local;
-    if (first_in_copy || around->declarations >= MAX_DECLARATION_SCOPES) {
+static void start_scope(Lowering *l, Position pos, Ir_Hides hides) {
+    if (l->proc->scopes[l->scope].declarations >= MAX_DECLARATION_SCOPES) {
         mark_hides(l, l->scope, hides);
         return;
     }
     s32 scope = new_scope(l, pos, hides);
-    l->proc->scopes[scope].of_local = of_local && hides != HIDES_SHOWN;
+    l->proc->scopes[scope].of_declaration = true;
     l->proc->scopes[scope].declarations++;
     place(l, pos, scope);
 }
@@ -922,7 +910,6 @@ static s32 returned_local_pointer(Lowering *l, Ast_Var *var) {
 static void add_local_var(Lowering *l, Ast_Var *decl, s32 slot, s32 scope) {
     Ir_Var_Kind kind = returned_local_pointer(l, decl) >= 0 ? IR_VAR_RESULT : IR_VAR_SLOT;
     array_add(&l->proc->vars, Ir_Var{decl->name, decl->type, decl->pos, scope, kind, slot, 0, 0, false, {}});
-    l->proc->scopes[scope].has_local = true;
 }
 
 // Records the variable context (spec 7.10), a *Context the compiler made,
@@ -3974,18 +3961,6 @@ static Position statement_position(Ast *s);
 static bool first_code_position(Ast_Block *block, s64 from, Position *at);
 static void leave_block(Lowering *l, s64 mark, Ast_Proc *source);
 
-// The scope for code at `inner` that reads the names of `outer`, the same or
-// one around it: the nearest to inner that is outside every scope inside
-// outer whose names hide at least `hides`.
-static s32 outside_hiding(Lowering *l, s32 inner, s32 outer, Ir_Hides hides) {
-    s32 outside = inner;
-    for (s32 scope = inner; scope != outer; scope = l->proc->scopes[scope].parent) {
-        RIG_ASSERT(scope >= 0);  // inner is inside outer
-        if (l->proc->scopes[scope].hides >= hides) outside = l->proc->scopes[scope].parent;
-    }
-    return outside;
-}
-
 // The scope a copy of `d`, lowered at the current block, is made in: the
 // current one, the way out's, so that a debugger stopped in the copy shows
 // every local it shows at the way out, and the code of the blocks and the
@@ -3994,7 +3969,14 @@ static s32 outside_hiding(Lowering *l, s32 inner, s32 outer, Ir_Hides hides) {
 // the defer was reached in, so the copy is outside every scope between them
 // that hides one: that scope's code is then in pieces around the copy, and
 // cdb shows its variables in the scope around it (spec 10.7).
-static s32 scope_of_copy(Lowering *l, Deferred d) { return outside_hiding(l, l->scope, d.scope, HIDES_UNSHOWN); }
+static s32 scope_of_copy(Lowering *l, Deferred d) {
+    s32 outside = l->scope;
+    for (s32 scope = l->scope; scope != d.scope; scope = l->proc->scopes[scope].parent) {
+        RIG_ASSERT(scope >= 0);  // the way out is inside the defer's scope
+        if (l->proc->scopes[scope].hides != HIDES_NOTHING) outside = l->proc->scopes[scope].parent;
+    }
+    return outside;
+}
 
 // One copy of a deferred statement (spec 6.12), lowered at the current
 // block, where a way out of the defer's block is taken. It's a scope of its
@@ -4019,8 +4001,6 @@ static void lower_deferred(Lowering *l, Deferred d, Ast_Proc *source) {
     l->context = d.context;
     bool repeating = l->repeating;
     l->repeating = repeating || d.copied;
-    bool in_copy = l->in_copy;
-    l->in_copy = true;
     s64 mark = l->defers.count;
     if (statement->kind == AST_BLOCK) {
         lower_block(l, (Ast_Block *)statement, source);
@@ -4039,7 +4019,6 @@ static void lower_deferred(Lowering *l, Deferred d, Ast_Proc *source) {
     RIG_ASSERT(!has_ended(l, l->block));
     leave_block(l, mark, source);
     l->repeating = repeating;
-    l->in_copy = in_copy;
 }
 
 // What a way out of blocks runs (spec 6.12): a copy of each registered
@@ -4537,11 +4516,11 @@ static void lower_switch(Lowering *l, Ast_Switch *s, Ast_Proc *source) {
 static Loop lower_loop_body(Lowering *l, Ast *loop, Ast_Block *body, Ast_Proc *source) {
     s32 scope = l->scope;
     s64 mark = l->defers.count;
-    array_add(&l->loops, Loop{loop, {}, {}, mark, scope});
+    array_add(&l->loops, Loop{loop, {}, {}, mark});
+    l->proc->scopes[scope].of_loop = true;
     lower_block(l, body, source);
     leave_block(l, mark, source);
     Loop done = l->loops[l->loops.count - 1];
-    done.end_scope = l->scope;
     l->loops.count--;
     place(l, loop->pos, scope);
     return done;
@@ -4554,20 +4533,6 @@ static void finish_loop(Lowering *l, Loop *loop, s32 exit, s32 next) {
     for (s64 i = 0; i < loop->continues.count; i++) terminator_of(l, loop->continues[i])->target = next;
     array_free(&loop->breaks);
     array_free(&loop->continues);
-}
-
-// Whether a jump that ends the current block, to the block after it, has
-// code of its own: only when it's alone in its block, as after an if or a
-// loop. The code generator leaves it out of any other. A stack slot is in the
-// procedure's first block, whichever block asks for it (llvm_backend.cpp's
-// build_body), so it doesn't count, and the first block isn't empty.
-static bool jump_has_code(Lowering *l) {
-    if (l->block == 0) return false;
-    Array<Ir_Instr> &instrs = l->proc->blocks[l->block]->instrs;
-    for (s64 i = 0; i < instrs.count; i++) {
-        if (instrs[i].op != IR_LOCAL) return false;
-    }
-    return true;
 }
 
 // while c { B }:
@@ -4586,27 +4551,9 @@ static bool jump_has_code(Lowering *l) {
 // All of it is at the `while`. The loop is a scope of its own, starting
 // there, which its body's declarations are in; the test and the jump back
 // to it run in it, only the jump into the loop in the scope around it.
-//
-// gdb keeps one place of a line per lexical block, its first, and knows
-// only blocks that declare a variable themselves (spec 10.7), which the
-// loop's scope doesn't, but in a copy of deferred code (start_scope). So
-// when the jump into the loop has code of its own (jump_has_code), it's the
-// first place of the `while` line, which runs once, and the jump back to the
-// test is in the scope the body ends in, a local's when the body declares
-// one: a second place, and a breakpoint on the line stops at every
-// iteration. Otherwise the first place is the test itself, and a second
-// would stop twice an iteration.
-//
-// So a debugger shows the body's locals at that jump back, as they were. But
-// the line's condition reads the names outside the body, so the jump is
-// outside the scope of a local that hides one. When that is the body's
-// first local, only the loop's scope is, where gdb doesn't stop: then only
-// a name a debugger shows counts, as it would show the local in its place,
-// and for any other the jump stays in the local's scope.
 static void lower_while(Lowering *l, Ast_While *loop, Ast_Proc *source) {
     s32 outer = l->scope;
     s32 scope = new_scope(l, loop->pos);
-    bool entered_by_code = jump_has_code(l);
     s32 test = new_block(l);
     emit_jump(l, l->block, test);
     place(l, loop->pos, scope);
@@ -4619,10 +4566,6 @@ static void lower_while(Lowering *l, Ast_While *loop, Ast_Proc *source) {
     terminator_of(l, test_end)->target = body;
     l->block = body;
     Loop lowered = lower_loop_body(l, loop, loop->body, source);
-    if (entered_by_code && !l->proc->scopes[scope].has_local) {
-        l->scope = outside_hiding(l, lowered.end_scope, scope, HIDES_UNSHOWN);
-        if (l->scope == scope) l->scope = outside_hiding(l, lowered.end_scope, scope, HIDES_SHOWN);
-    }
     if (!has_ended(l, l->block)) emit_jump(l, l->block, test);
 
     s32 exit = new_block(l);
@@ -4876,7 +4819,7 @@ static void lower_multi_var(Lowering *l, Ast_Multi_Var *multi) {
         if (into[i] >= 0 && results[i] == slots[i]) continue;  // there already
         emit_put(l, multi->vars[i]->type, results[i], slots[i]);
     }
-    if (!declares_at_line(at.line, l->next_line, hides)) start_scope(l, at, hides, true);
+    if (!declares_at_line(at.line, l->next_line, hides)) start_scope(l, at, hides);
     for (s64 i = 0; i < multi->vars.count; i++) add_local_var(l, multi->vars[i], slots[i], l->scope);
     array_free(&results);
     array_free(&into);
@@ -4999,7 +4942,7 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
             emit_zero(l, var->type, slot);
         }
         Ir_Hides hides = declaration_hides(l, var);
-        if (!declares_at_line(at.line, l->next_line, hides)) start_scope(l, at, hides, true);
+        if (!declares_at_line(at.line, l->next_line, hides)) start_scope(l, at, hides);
         add_local_var(l, var, slot, l->scope);
         break;
     }
@@ -5030,7 +4973,7 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
             if (is_shown_constant(constant)) add_constant(l, constant, l->block_scope);
             if (constant->proc) array_add(&l->unshown, Unshown_Name{constant->name, l->block_scope});
         } else if (!has_ended(l, l->block)) {
-            start_scope(l, l->pos, HIDES_SHOWN, false);
+            start_scope(l, l->pos, HIDES_SHOWN);
             add_constant(l, constant, l->scope);
         }
         break;
@@ -5233,7 +5176,7 @@ static void lower_statements(Lowering *l, Ast_Block *block, Ast_Proc *source) {
             line = at.line;
             Ir_Hides hides = HIDES_NOTHING;
             if (line_declares(l, block, i, end_line, &hides)) {
-                if (l->last_line != line) start_scope(l, at, hides, true);
+                if (l->last_line != line) start_scope(l, at, hides);
                 else mark_hides(l, l->scope, hides);
             }
         }

@@ -6,6 +6,7 @@ defer_places`f(context=0x
 n=1) at defer_places.rig:16
 -> 16
 t := id(p);
+use of undeclared identifier 't'
 use of undeclared identifier 'u'
 defer_places`f(context=0x
 n=2) at defer_places.rig:15

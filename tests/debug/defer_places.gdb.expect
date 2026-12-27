@@ -30,4 +30,5 @@ t = 3
 putchar(cast(s32) (64 + u));
 u = 6
 t = 3
+!t = 0
 !.debug_names not created by gdb

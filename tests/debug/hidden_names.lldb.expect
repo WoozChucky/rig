@@ -8,20 +8,22 @@ n=11) at hidden_names.rig:20
 -> 20
 while x < 13 {
 (long) x = 12
-(long) y = 24
 = 12
 hidden_names`grow(context=0x
 n=11) at hidden_names.rig:20
 -> 20
 while x < 13 {
 (long) x = 13
-(long) y = 26
 = 13
 hidden_names`leave(context=0x
 n=1) at hidden_names.rig:30
 -> 30
 defer putchar(cast(s32) (64 + x));
 use of undeclared identifier 'x'
+hidden_names`count at hidden_names.rig:42
+-> 42
+while g < 3 {
+= 0
 hidden_names`count at hidden_names.rig:42
 -> 42
 while g < 3 {
@@ -49,4 +51,5 @@ hidden_names`main at hidden_names.rig:54
 -> 54
 (long) late = 13
 !(long) x = 10
+!(long) y =
 !(long) x = 500

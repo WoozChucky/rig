@@ -2,6 +2,7 @@ breakpoint set --file defer_places.rig --line 15
 breakpoint set --file defer_places.rig --line 16
 run
 continue
+expression -- t
 expression -- u
 continue
 continue

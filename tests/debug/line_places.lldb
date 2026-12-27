@@ -1,0 +1,49 @@
+breakpoint set --file line_places.rig --line 27
+breakpoint set --file line_places.rig --line 31
+breakpoint set --file line_places.rig --line 37
+breakpoint set --file line_places.rig --line 41
+breakpoint set --file line_places.rig --line 50
+breakpoint set --file line_places.rig --line 16
+run
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+continue
+expression -- i
+expression -- e
+continue
+frame variable t
+continue
+frame variable t
+continue
+frame variable t

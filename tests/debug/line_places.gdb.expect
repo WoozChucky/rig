@@ -1,0 +1,81 @@
+main () at
+line_places.rig:27
+putchar(65); while i < 2 {
+= 0
+main () at
+line_places.rig:27
+putchar(65); while i < 2 {
+= 1
+main () at
+line_places.rig:27
+putchar(65); while i < 2 {
+= 2
+main () at
+line_places.rig:31
+while i < 5 {
+= 2
+main () at
+line_places.rig:31
+while i < 5 {
+= 2
+main () at
+line_places.rig:31
+while i < 5 {
+= 3
+main () at
+line_places.rig:31
+while i < 5 {
+= 4
+main () at
+line_places.rig:31
+while i < 5 {
+= 5
+main () at
+line_places.rig:37
+while i < 7 {
+= 5
+main () at
+line_places.rig:37
+while i < 7 {
+= 6
+main () at
+line_places.rig:37
+while i < 7 {
+= 7
+main () at
+line_places.rig:41
+while i < 9 {
+= 7
+main () at
+line_places.rig:41
+while i < 9 {
+= 7
+main () at
+line_places.rig:41
+while i < 9 {
+= 8
+main () at
+line_places.rig:41
+while i < 9 {
+= 9
+main () at
+line_places.rig:50
+} else { e := i;
+i = 9
+late (context=0x
+n=1) at
+line_places.rig:16
+t := 60 + n;
+t = 2
+late (context=0x
+n=2) at
+line_places.rig:16
+t := 60 + n;
+t = 4
+late (context=0x
+n=3) at
+line_places.rig:16
+t := 60 + n;
+t = 6
+!e = 0
+!.debug_names not created by gdb

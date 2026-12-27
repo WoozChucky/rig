@@ -698,7 +698,8 @@ static LLVMValueRef llvm_global(Body *body, s32 n) {
 //   names are visible, nested inside its subprogram as the IR's scopes are:
 //   the source's blocks, and inside them the one each local's declaration
 //   starts (ir.h's "Scopes"); a variable belongs to the one that declares
-//   it.
+//   it. For gdb, a loop's or a block's that declares none declares a type
+//   (mark_scopes).
 // - The line table: every instruction of the body carries a location
 //   (DILocation, attached as !dbg): a line, a column and a scope, a
 //   subprogram or a block, whose file is the location's (a location names
@@ -1517,6 +1518,36 @@ static s64 result_pointers(Ir_Proc *p) {
     return count;
 }
 
+// Makes the blocks and loops of p that declare nothing themselves blocks for
+// gdb. It keeps one place of a line per lexical block, the first, so a
+// breakpoint on a `while` line stops at every test only when the loop is a
+// block of its own, apart from the jump into it, and one on a deferred line
+// in every copy only when each copy is one. But LLVM's DWARF writer leaves a
+// lexical block that declares nothing out, and gdb knows none such, while a
+// local is in the block its declaration starts, not in the loop's or the
+// copy's (ir.h's "Scopes"). So each such scope that is a loop's, or holds a
+// declaration's, declares a type, block$: LLVM and gdb keep a block that
+// does, and no debugger lists a type among a frame's variables. (LLVM leaves
+// out a block that declares only a label.) It's no Rig name (as result$
+// isn't), and is a name for void. In no file and at no line, it's as small as
+// it can be. None is needed optimised, when a local is in its block's scope,
+// nor in CodeView: cdb keeps every place of a line.
+static void mark_scopes(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
+    if (b->optimize || b->target == TARGET_WINDOWS_X64) return;
+    bool *declares = arena_new_array<bool>(a, p->scopes.count);
+    bool *needs_block = arena_new_array<bool>(a, p->scopes.count);
+    for (s64 i = 0; i < p->vars.count; i++) declares[p->vars[i].scope] = true;
+    for (s64 i = 1; i < p->scopes.count; i++) {
+        Ir_Scope *s = &p->scopes[i];
+        if (s->of_loop) needs_block[i] = true;
+        if (s->of_declaration) needs_block[s->parent] = true;
+    }
+    for (s64 i = 1; i < p->scopes.count; i++) {
+        if (declares[i] || !needs_block[i]) continue;
+        LLVMDIBuilderCreateTypedef(b->debug, nullptr, "block$", 6, nullptr, 0, body->scopes[i], 0);
+    }
+}
+
 // The subprogram of procedure p, given to its LLVM function, and its
 // lexical blocks, in body->scopes. Nothing for a procedure without a source
 // name (one the compiler made) or in a module without debug information.
@@ -1601,7 +1632,7 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
     // lexical block inside its parent, which comes before it, in the
     // procedure's file. But optimised, the one a local's declaration starts
     // stands for its parent, as if the local were declared for the whole
-    // block, unless it hides a name a debugger shows (Ir_Scope.of_local).
+    // block, unless it hides a name a debugger shows (Ir_Scope.hides).
     // There a debugger knows where a local has a value, and which, from
     // LLVM's records of each value it's given, not from a slot, so it shows
     // none before the declaration, and LLVM drops the records outside the
@@ -1619,7 +1650,7 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
         Ir_Scope *s = &p->scopes[i];
         RIG_ASSERT(s->parent >= 0 && s->parent < i);
         RIG_ASSERT(s->pos.file == body->file);
-        if (b->optimize && s->of_local) {
+        if (b->optimize && s->of_declaration && s->hides != HIDES_SHOWN) {
             body->scopes[i] = body->scopes[s->parent];
             continue;
         }
@@ -1627,6 +1658,7 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
         body->scopes[i] = LLVMDIBuilderCreateLexicalBlock(b->debug, body->scopes[parent], file,
                                                           (unsigned)s->pos.line, (unsigned)s->pos.col);
     }
+    mark_scopes(b, a, p, body);
 }
 
 // The location the next instructions built get: instr's line, column and
