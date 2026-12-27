@@ -696,9 +696,9 @@ static LLVMValueRef llvm_global(Body *body, s32 n) {
 //   sort` and a backtrace's names work.
 // - Lexical blocks (DILexicalBlock): the parts of a procedure where some
 //   names are visible, nested inside its subprogram as the IR's scopes are:
-//   the source's blocks, and inside them the one each declaration that
-//   hides a name a debugger shows starts (ir.h's "Scopes"); a variable
-//   belongs to the one that declares it.
+//   the source's blocks, and inside them the one each local's declaration
+//   starts (ir.h's "Scopes"); a variable belongs to the one that declares
+//   it.
 // - The line table: every instruction of the body carries a location
 //   (DILocation, attached as !dbg): a line, a column and a scope, a
 //   subprogram or a block, whose file is the location's (a location names
@@ -1599,7 +1599,15 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
 
     // Scope 0 is the body, the subprogram itself; each other scope is a
     // lexical block inside its parent, which comes before it, in the
-    // procedure's file.
+    // procedure's file. But optimised, the one a local's declaration starts
+    // stands for its parent, as if the local were declared for the whole
+    // block, when it hides no name (Ir_Scope.of_local). There a debugger
+    // knows where a local has a value, and which, from LLVM's records of
+    // each value it's given, not from a slot, so it shows none before the
+    // declaration, and LLVM drops the records outside the local's scope: a
+    // declaration's store is outside it, and what is known of the value
+    // there would be lost (<value unavailable> where the whole block's
+    // scope shows it).
     body->scopes = arena_new_array<LLVMMetadataRef>(a, p->scopes.count);
     body->scope_count = p->scopes.count;
     body->scopes[0] = subprogram;
@@ -1608,6 +1616,10 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
         Ir_Scope *s = &p->scopes[i];
         RIG_ASSERT(s->parent >= 0 && s->parent < i);
         RIG_ASSERT(s->pos.file == body->file);
+        if (b->optimize && s->of_local) {
+            body->scopes[i] = body->scopes[s->parent];
+            continue;
+        }
         body->scopes[i] = LLVMDIBuilderCreateLexicalBlock(b->debug, body->scopes[s->parent], file,
                                                           (unsigned)s->pos.line, (unsigned)s->pos.col);
     }

@@ -5,7 +5,6 @@ float k = 3
 float 2
 41:     t := m;
 struct Matrix * m = 0x
-struct Matrix t = struct Matrix
 ?? m->m15
 float 16
 ?? m.m15

@@ -1,0 +1,42 @@
+31:     putchar(97);
+context = 0x
+Couldn't resolve error at 'h'
+16:     p := malloc(8);
+n = 0n1
+18:     x := n / 2;
+p = 0x
+n = 0n1
+20:         return -1;
+x = 0n0
+p = 0x
+Couldn't resolve error at 'y'
+22:     y := x * 10;
+x = 0n3
+p = 0x
+23:     return y;
+y = 0n30
+x = 0n3
+p = 0x
+34:     a, b := both(k);
+k = 0n30
+h = 0n-1
+35:     zero: int;
+a = 0n30
+b = 0n60
+k = 0n30
+36:     sum := a + b;
+zero = 0n0
+a = 0n30
+39:         w := i * 7;
+int64 0n0
+Couldn't resolve error at 'w'
+40:         i += 1;
+w = 0n0
+i = 0n0
+sum = 0n90
+46:     putchar(10);
+i = 0n4
+sum = 0n90
+!Ambiguous symbol error
+!value unavailable
+!v = 0n

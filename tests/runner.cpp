@@ -932,11 +932,12 @@
 // nor at a line of a generic procedure's body that has code in several
 // instances (one piece per instance); a script breaks in each with `bm
 // NAME!max*` instead, or pins the refusal, as generics.cdb does.
-// gdb, Visual Studio and VS Code take any line, but gdb stops at a deferred
-// line's first copy only, unless the line is in a block of the deferred
-// code that declares a variable itself (gdb keeps one place of a line per
-// lexical block, and LLVM writes one only for such a scope; CONTRIBUTING.md
-// has an example); a script reaches the other copies by stepping.
+// gdb, Visual Studio and VS Code take any line, but gdb keeps one place of a
+// line per lexical block, and LLVM writes one only for a scope that declares
+// a variable itself: it stops at a deferred line's copies whose ways out are
+// in different ones, or that is in such a block of the deferred code
+// (defer_places.gdb), and at the first of the others only (CONTRIBUTING.md
+// has an example); a script reaches those by stepping.
 // Every .cdb script starts with `l+t` (step by source line), `l+s`
 // and `l+l` (show the source line at each stop), and ends with `q`; it
 // never uses `.lines`, which with -lines turns the line information off.

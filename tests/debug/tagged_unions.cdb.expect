@@ -1,8 +1,8 @@
 37:             putchar(10);
 struct Circle * it
-struct Shape s = struct Shape
-struct Event e = struct Event
 struct Token k = struct Token
+struct Event e = struct Event
+struct Shape s = struct Shape
 struct Shape
 +0x000 tag              : 0 ( circle )
 +0x004 circle           : Circle
@@ -21,9 +21,9 @@ struct Token
 int 0n5
 44:             putchar(10);
 struct Rect * it
-struct Shape s = struct Shape
-struct Event e = struct Event
 struct Token k = struct Token
+struct Event e = struct Event
+struct Shape s = struct Shape
 float 6
 struct Shape
 +0x000 tag              : 1 ( rect )

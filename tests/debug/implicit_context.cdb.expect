@@ -3,7 +3,6 @@ Context*,
 int64)
 21:     other := context;
 struct Context * context = 0x
-struct Context other
 bool true
 struct Allocator
 implicit_context!heap_allocator_proc
@@ -11,14 +10,13 @@ implicit_context!heap_allocator_proc
 int64 0n6
 23:         n := twice(4);
 struct Context * context = 0x
-struct Context * context = 0x
 struct Context other
+struct Context * context = 0x
 9:     t := n * 2;
 struct Context * context = 0x
 int64 n = 0n4
 bool true
 14:     y := 1;
-int64 y = 0n
 Unable to bind name 'context'
 .call returns:
 int64 0n6
@@ -26,5 +24,5 @@ int64 0n6
 int64 0n4
 16:         x := twice(y);
 struct Context * context = 0x
-int64 x = 0n
+int64 y = 0n1
 bool true

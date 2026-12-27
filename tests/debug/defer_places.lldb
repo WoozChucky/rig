@@ -1,0 +1,16 @@
+breakpoint set --file defer_places.rig --line 15
+breakpoint set --file defer_places.rig --line 16
+run
+continue
+expression -- u
+continue
+continue
+continue
+frame variable p q
+expression -- u
+continue
+next
+frame variable t
+expression -- u
+next
+frame variable t u

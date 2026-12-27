@@ -1,0 +1,45 @@
+breakpoint set --file declarations.rig --line 31
+breakpoint set --file declarations.rig --line 16
+run
+expression -- h
+continue
+expression -- p
+next
+next
+frame variable --no-args
+breakpoint set --file declarations.rig --line 17
+continue
+frame variable --no-args
+expression -- y
+continue
+breakpoint set --file declarations.rig --line 22
+continue
+frame variable --no-args
+next
+frame variable --no-args
+continue
+frame variable --no-args
+breakpoint set --file declarations.rig --line 34
+continue
+frame variable --no-args
+next
+frame variable --no-args
+next
+frame variable --no-args
+breakpoint set --file declarations.rig --line 39
+continue
+frame variable i
+expression -- w
+next
+frame variable w
+continue
+next
+frame variable w
+breakpoint delete --force
+breakpoint set --file declarations.rig --line 42
+continue
+frame variable i
+continue
+frame variable i
+continue
+frame variable i

@@ -165,18 +165,26 @@
 //   4.9): its statements are the enclosing block's, and the #if adds no
 //   code of its own, its taken statements being at their own positions
 //   (none at the '#if'). Each copy of a deferred statement is a
-//   scope of its own, at the statement, inside the scope the defer was
-//   reached in, so what each copy declares is a variable of its own. And a
-//   declaration of a local or a constant that hides a name a debugger
-//   shows (a global, a parameter, an outer local, a constant: "Constants"
-//   below, a procedure) starts a scope of its own, inside its block's, from
-//   the declaration to the block's end, and the name is declared in it: a
-//   name is hidden only from the end of its declaration (spec 4.7), but a
-//   debugger shows a scope's variables over the whole scope. Its initializer
-//   is in the scope around, its store in the new one. So where an inner
-//   block declares x again, a debugger shows the outer x until the
-//   declaration, the inner one from there to the block's end, and the outer
-//   one after.
+//   scope of its own, at the statement, inside the scope of the way out it
+//   runs at, so what each copy declares is a variable of its own, and so a
+//   debugger shows there what it shows at the way out; but outside a scope
+//   that hides a name the defer sees (Ir_Scope.hides). And a declaration of
+//   a local starts a scope of its own, inside the current one, from its end
+//   to its block's end, and the names it declares are in it: a name is
+//   visible only from the end of its declaration (spec 4.7), but a debugger
+//   shows a scope's variables over the whole scope (issue #133). All of the
+//   declaration's code is in the scope around. So a debugger never shows a
+//   local before the program has given it its value, and where an inner
+//   block declares x again, it shows the outer x until the declaration, the
+//   inner one from there to the block's end, and the outer one after. Three
+//   kinds of declaration start none at their end: one with more code after
+//   it on its line, a debugger's smallest step, which would have its line's
+//   code in two scopes (lower.cpp's declares_at_line); the first of a block
+//   in a copy of deferred code, or gdb would stop at the lines up to it in
+//   the first copy only; and one that would be nested too deeply
+//   (start_scope says why, for both). A constant's starts one only when it
+//   hides a name a debugger shows (a global, a parameter, a local, a
+//   constant: "Constants" below, a procedure).
 // - Variables (Ir_Var): every parameter, local, iterator and it_index, by
 //   name, with its Rig type, its scope, and where it lives: a local or a
 //   scalar parameter in its stack slot (an IR_LOCAL; a parameter's is stored
@@ -234,13 +242,13 @@
 //   a debugger shows: an untyped integer's int (spec 3.12's default, which
 //   every untyped integer constant fits), an untyped float's float64 (its
 //   value is a double's: as a float32, 0.1 would show 0.100000001), null's
-//   *void. Now that constants are shown, a body's constant that hides a
-//   name a debugger shows starts a scope of its own, as a variable that
-//   hides one does (above), and so does a variable that hides a constant or
-//   a procedure; one that hides nothing stays in its block's scope, even
-//   after such a declaration, since it needs no code where it's declared,
-//   and the scope a hiding declaration starts may have none (so a constant
-//   that hides a name, with no code after it in its block, is in a scope no
+//   *void. A body's constant that hides a name a debugger shows starts a
+//   scope of its own, as a variable does (above); one that hides nothing
+//   stays in its block's scope, over all of the block, even after a
+//   declaration that started one: it has its value before the program
+//   runs, so there's no moment to show it wrong, it needs no code where it's
+//   declared, and a scope started there may have none (so a constant that
+//   hides a name, with no code after it in its block, is in a scope no
 //   debugger stops in). A compile-time module (lower.cpp's "Lowering on
 //   demand") records none: it is never compiled.
 // - Globals keep their Rig type (Ir_Global.rig_type) and position; the
@@ -537,8 +545,15 @@ struct Ir_Param {
 struct Ir_Scope {
     s32 parent;    // the scope it's inside; -1 for scope 0
     Position pos;  // where it starts: its '{', a loop's `for` or `while`, the
-                   // declaration that hides a name, or, for a copy of
+                   // declaration that starts it, or, for a copy of
                    // deferred code, the deferred statement (its first token)
+    bool hides = false;     // a name declared in it hides one the scope around it sees: a copy of
+                            // deferred code from outside it isn't put in it (lower.cpp's
+                            // scope_of_copy)
+    bool of_local = false;  // a local's declaration that hides nothing started it: optimised code
+                            // is described without it (llvm_backend.cpp's begin_procedure_debug_info)
+    bool has_local = false; // a local is declared in it, not only in the scopes inside it
+    s32 declarations = 0;   // the scopes declarations started among it and those around it
 };
 
 // Where a variable lives, which says what Ir_Var.value is.

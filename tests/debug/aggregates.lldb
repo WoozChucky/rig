@@ -29,7 +29,14 @@ expression -- make(&q, context, 7)
 expression -- q
 expression -- both(&b, context, 4)
 expression -- b
-breakpoint set --file aggregates.rig --line 64
+breakpoint set --shlib aggregates --name "pairs"
+breakpoint set --shlib aggregates --name "split"
+continue
+bt 1
+continue
+bt 1
+breakpoint delete --force
+breakpoint set --file aggregates.rig --line 66
 continue
 expression -- new
 expression -- this
@@ -40,9 +47,3 @@ expression -- x
 expression -- y
 expression -- split(&z, context, 4)
 expression -- z
-breakpoint set --shlib aggregates --name "pairs"
-breakpoint set --shlib aggregates --name "split"
-continue
-bt 1
-continue
-bt 1

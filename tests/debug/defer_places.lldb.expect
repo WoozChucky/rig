@@ -1,0 +1,40 @@
+defer_places`f(context=0x
+n=1) at defer_places.rig:15
+-> 15
+putchar(10);
+defer_places`f(context=0x
+n=1) at defer_places.rig:16
+-> 16
+t := id(p);
+use of undeclared identifier 'u'
+defer_places`f(context=0x
+n=2) at defer_places.rig:15
+-> 15
+putchar(10);
+defer_places`f(context=0x
+n=2) at defer_places.rig:16
+-> 16
+t := id(p);
+defer_places`f(context=0x
+n=3) at defer_places.rig:15
+-> 15
+putchar(10);
+(long) p = 3
+(long) q = 9
+use of undeclared identifier 'u'
+defer_places`f(context=0x
+n=3) at defer_places.rig:16
+-> 16
+t := id(p);
+defer_places`f(context=0x
+n=3) at defer_places.rig:17
+-> 17
+u := t * 2;
+(long) t = 3
+use of undeclared identifier 'u'
+defer_places`f(context=0x
+n=3) at defer_places.rig:18
+-> 18
+putchar(cast(s32) (64 + u));
+(long) t = 3
+(long) u = 6

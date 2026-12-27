@@ -1,0 +1,38 @@
+l+t
+l+s
+l+l
+bp /1 `declarations.rig:31`
+bp /1 `declarations.rig:16`
+g
+dv
+?? h
+g
+dv
+p
+dv
+bp /1 `declarations.rig:20`
+g
+dv
+?? y
+bp /1 `declarations.rig:22`
+g
+dv
+p
+dv
+bp /1 `declarations.rig:34`
+g
+dv
+p
+dv
+p
+dv
+bp /1 `declarations.rig:39`
+g
+?? i
+?? w
+p
+dv
+bp /1 `declarations.rig:46`
+g
+dv
+q

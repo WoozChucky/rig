@@ -1799,8 +1799,9 @@ TEST(llvm_procedures_have_subprograms) {
 TEST(llvm_instructions_have_their_lines) {
     // A call is at its statement's line and column (Windows: no column, as
     // clang-cl writes CodeView, where a change of column starts a new
-    // entry), in its procedure's subprogram; one inside an if's block is in
-    // that block's lexical block, inside the subprogram. The stack slots,
+    // entry), in the lexical block of the local declared before it, inside
+    // its procedure's subprogram; one inside an if's block is in that
+    // block's, inside the local's. The stack slots,
     // hoisted to the entry block, have no location.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, LINES);
@@ -1817,12 +1818,15 @@ TEST(llvm_instructions_have_their_lines) {
         }
         String main = attached(&a, line_with(text, "define i32 @main()"), "!dbg");
         CHECK(main.count > 0);
-        CHECK(contains(one, string_cstr(&a, string_printf(&a, "scope: " STR_FMT ")", STR_ARG(main)))));
+        String local = attached(&a, one, "scope:");
+        CHECK(contains(node_line(&a, text, local),
+                       string_cstr(&a, string_printf(&a, "!DILexicalBlock(scope: " STR_FMT ", ", STR_ARG(main)))));
 
         String two = node_line(&a, text, attached(&a, line_with(text, "call i32 @puts(ptr @str.1)"), "!dbg"));
         CHECK(contains(two, "!DILocation(line: 6, "));
         String block = node_line(&a, text, attached(&a, two, "scope:"));
-        CHECK(contains(block, string_cstr(&a, string_printf(&a, "!DILexicalBlock(scope: " STR_FMT ", ", STR_ARG(main)))));
+        CHECK(contains(block,
+                       string_cstr(&a, string_printf(&a, "!DILexicalBlock(scope: " STR_FMT ", ", STR_ARG(local)))));
         CHECK(contains(block, "line: 5, "));
 
         String alloca = line_with(text, "alloca");
@@ -2420,12 +2424,13 @@ static String pointer_node(Arena *a, String text, String node) {
 
 TEST(llvm_variables_are_declared) {
     // Each variable is declared on its stack slot (#dbg_declare), in its
-    // scope: a local; a scalar parameter, stored into a slot of its own; an
+    // scope: a local, in the lexical block its declaration starts, at its
+    // line; a scalar parameter, stored into a slot of its own; an
     // aggregate parameter, whose slot holds the pointer to the caller's copy,
     // a pointer to its type, the slot itself (declare_variables says why),
     // on both systems; a bool parameter,
     // stored as a byte; a loop's it and it_index, in the loop's lexical
-    // block.
+    // block, inside x's.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "sum :: (a: []int, k: int, b: bool) -> int {\n"
@@ -2445,21 +2450,25 @@ TEST(llvm_variables_are_declared) {
         String sum = attached(&a, line_with(text, "define internal i64 @sum("), "!dbg");
         String main = attached(&a, line_with(text, "define i32 @main("), "!dbg");
         CHECK(sum.count > 0 && main.count > 0);
-        enum Where { IN_SUM, IN_LOOP, IN_MAIN };
+        // The parent of the scope each is in, and the line that starts at,
+        // 0 for one in sum itself.
         struct Expected {
             const char *variable;    // how its DILocalVariable starts
             const char *expression;  // its declare's
-            Where scope;
+            String parent;
+            int line;
         };
+        String x = attached(&a, line_with(text, "!DILocalVariable(name: \"x\", scope: "), "scope:");
+        String numbers = attached(&a, line_with(text, "!DILocalVariable(name: \"numbers\", scope: "), "scope:");
         Expected expected[] = {
-            {"!DILocalVariable(name: \"a\", arg: 1, ", "!DIExpression()", IN_SUM},
-            {"!DILocalVariable(name: \"k\", arg: 2, ", "!DIExpression()", IN_SUM},
-            {"!DILocalVariable(name: \"b\", arg: 3, ", "!DIExpression()", IN_SUM},
-            {"!DILocalVariable(name: \"x\", scope: ", "!DIExpression()", IN_SUM},
-            {"!DILocalVariable(name: \"it\", scope: ", "!DIExpression()", IN_LOOP},
-            {"!DILocalVariable(name: \"it_index\", scope: ", "!DIExpression()", IN_LOOP},
-            {"!DILocalVariable(name: \"numbers\", scope: ", "!DIExpression()", IN_MAIN},
-            {"!DILocalVariable(name: \"n\", scope: ", "!DIExpression()", IN_MAIN},
+            {"!DILocalVariable(name: \"a\", arg: 1, ", "!DIExpression()", sum, 0},
+            {"!DILocalVariable(name: \"k\", arg: 2, ", "!DIExpression()", sum, 0},
+            {"!DILocalVariable(name: \"b\", arg: 3, ", "!DIExpression()", sum, 0},
+            {"!DILocalVariable(name: \"x\", scope: ", "!DIExpression()", sum, 2},
+            {"!DILocalVariable(name: \"it\", scope: ", "!DIExpression()", x, 3},
+            {"!DILocalVariable(name: \"it_index\", scope: ", "!DIExpression()", x, 3},
+            {"!DILocalVariable(name: \"numbers\", scope: ", "!DIExpression()", main, 9},
+            {"!DILocalVariable(name: \"n\", scope: ", "!DIExpression()", numbers, 10},
         };
         for (Expected &e : expected) {
             String variable = line_with(text, e.variable);
@@ -2469,13 +2478,13 @@ TEST(llvm_variables_are_declared) {
             String declare = string_printf(&a, ", " STR_FMT ", %s, !", STR_ARG(defined_node(variable)), e.expression);
             CHECK(contains(line_with(text, string_cstr(&a, declare)), "#dbg_declare(ptr %"));
             String scope = attached(&a, variable, "scope:");
-            if (e.scope == IN_LOOP) {
+            if (e.line) {
                 String block = node_line(&a, text, scope);
                 CHECK(contains(block, string_cstr(&a, string_printf(&a, "!DILexicalBlock(scope: " STR_FMT ", ",
-                                                                    STR_ARG(sum)))));
-                CHECK(contains(block, "line: 3, "));
+                                                                    STR_ARG(e.parent)))));
+                CHECK(contains(block, string_cstr(&a, string_printf(&a, "line: %d, ", e.line))));
             } else {
-                CHECK(string_eq(scope, e.scope == IN_SUM ? sum : main));
+                CHECK(string_eq(scope, e.parent));
             }
         }
         // a's type: a 64-bit pointer to the view, the slot being the
@@ -2523,6 +2532,37 @@ TEST(llvm_variables_are_declared) {
         // main returns nothing in Rig, so its type's first is null.
         type = node_line(&a, text, attached(&a, line_with(text, "!DISubprogram(name: \"main\""), "type:"));
         CHECK(contains(node_line(&a, text, attached(&a, type, "types:")), "!{null}"));
+    }
+    arena_free(&a);
+}
+
+TEST(llvm_optimised_locals_are_their_blocks) {
+    // Optimised, a local is declared for its whole block, not in a lexical
+    // block its declaration starts: LLVM's records of its values say where
+    // it has one, and those outside its scope would be lost
+    // (begin_procedure_debug_info). A block of the source is one still, and
+    // so is what follows a declaration that hides a name (the inner x's).
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a,
+                                "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                                "main :: () {\n"
+                                "    x := putchar(1);\n"
+                                "    y := putchar(x);\n"
+                                "    {\n"
+                                "        x := putchar(y);\n"
+                                "        putchar(x);\n"
+                                "    }\n"
+                                "}\n");
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
+        CHECK_EQ(count_of(llvm_text(&a, m, (Target)t), "!DILexicalBlock("), 4);
+        String text = {}, error = {};
+        CHECK(llvm_ir_text(&a, m, (Target)t, &text, &error, true));
+        String main = defined_node(line_with(text, "!DISubprogram(name: \"main\""));
+        CHECK(string_eq(attached(&a, line_with(text, "!DILocalVariable(name: \"y\", scope: "), "scope:"), main));
+        CHECK(!contains(text, "line: 3, column: 5)"));
+        CHECK(!contains(text, "line: 4, column: 5)"));
+        CHECK(contains(text, "line: 6, column: 9)"));
     }
     arena_free(&a);
 }

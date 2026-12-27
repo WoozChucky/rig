@@ -2460,7 +2460,7 @@ TEST(a_c_call_procedures_returned_local_keeps_its_slot) {
         CHECK(contains(twice, "  ; var t Big slot %"));
         CHECK(!contains(twice, " result %0"));
         CHECK(contains(twice, "  copy %0, %"));
-        CHECK(contains(twice, ", 64  ; 5:5 s0\n"));
+        CHECK(contains(twice, ", 64  ; 5:5 s1\n"));
         arena_free(&a);
     }
 }
@@ -2716,15 +2716,15 @@ TEST(a_returned_local_lives_in_the_result) {
     String make = proc_ir(ir, "make");
     CHECK(!contains(make, "local 8 align 4"));
     CHECK(!contains(make, "copy"));
-    CHECK(contains(make, "  ; var p Vec2 result %0 in 0 at 3:5\n"));
+    CHECK(contains(make, "  ; var p Vec2 result %0 in 1 at 3:5\n"));
     CHECK(contains(make, "b0:\n"
                          "  %2 = local i64\n"
                          "  store i64 %1, %2\n"
                          "  zero %0, 8  ; 3:5 s0\n"
-                         "  %3 = load i64 %2  ; 4:5 s0\n"
-                         "  %4 = sitofp i64 %3 to f32  ; 4:5 s0\n"
-                         "  store f32 %4, %0  ; 4:5 s0\n"
-                         "  ret  ; 5:5 s0\n"
+                         "  %3 = load i64 %2  ; 4:5 s1\n"
+                         "  %4 = sitofp i64 %3 to f32  ; 4:5 s1\n"
+                         "  store f32 %4, %0  ; 4:5 s1\n"
+                         "  ret  ; 5:5 s1\n"
                          "}\n"));
     arena_free(&a);
 }
@@ -2747,14 +2747,14 @@ TEST(a_returned_local_takes_its_own_result) {
                                                 "}\n"
                                                 "main :: () { }\n"));
     String two = proc_ir(ir, "two");
-    CHECK(contains(two, "  ; var a Vec2 result %0 in 0 at 3:5\n"));
-    CHECK(contains(two, "  ; var b Vec2 result %1 in 0 at 4:5\n"));
+    CHECK(contains(two, "  ; var a Vec2 result %0 in 1 at 3:5\n"));
+    CHECK(contains(two, "  ; var b Vec2 result %1 in 2 at 4:5\n"));
     CHECK(!contains(two, "local 8 align 4"));
     CHECK(!contains(two, "copy"));
     String same = proc_ir(ir, "same");
-    CHECK(contains(same, "  ; var a Vec2 result %0 in 0 at 8:5\n"));
+    CHECK(contains(same, "  ; var a Vec2 result %0 in 1 at 8:5\n"));
     CHECK(!contains(same, "local 8 align 4"));
-    CHECK(contains(same, "  copy %1, %0, 8  ; 9:5 s0\n"));
+    CHECK(contains(same, "  copy %1, %0, 8  ; 9:5 s1\n"));
     arena_free(&a);
 }
 
@@ -2770,7 +2770,7 @@ TEST(a_return_before_a_locals_declaration_doesnt_count) {
                                                                 "}\n"
                                                                 "main :: () { }\n")),
                             "either");
-    CHECK(contains(either, "  ; var r Vec2 result %0 in 0 at 4:5\n"));
+    CHECK(contains(either, "  ; var r Vec2 result %0 in 2 at 4:5\n"));
     CHECK(!contains(either, "local 8 align 4"));
     CHECK(!contains(either, "copy"));
     arena_free(&a);
@@ -2789,9 +2789,9 @@ TEST(a_local_some_return_in_its_scope_doesnt_give_keeps_its_slot) {
                                                                "}\n"
                                                                "main :: () { }\n")),
                            "keeps");
-    CHECK(contains(keeps, "  ; var r Vec2 slot %3 in 0 at 3:5\n"));
+    CHECK(contains(keeps, "  ; var r Vec2 slot %3 in 1 at 3:5\n"));
     CHECK(contains(keeps, "  %3 = local 8 align 4  ; 3:5 s0\n"));
-    CHECK(contains(keeps, "  copy %0, %3, 8  ; 5:5 s0\n"));
+    CHECK(contains(keeps, "  copy %0, %3, 8  ; 5:5 s1\n"));
     arena_free(&a);
 }
 
@@ -2892,13 +2892,13 @@ TEST(a_returned_local_with_a_defer_or_its_address_taken_keeps_its_slot) {
                                                 "}\n"
                                                 "main :: () { }\n"));
     String deferred = proc_ir(ir, "deferred");
-    CHECK(contains(deferred, "  ; var r Vec2 slot %1 in 0 at 4:5\n"));
-    CHECK(contains(deferred, "  copy %0, %1, 8  ; 6:5 s0\n"));
+    CHECK(contains(deferred, "  ; var r Vec2 slot %1 in 1 at 4:5\n"));
+    CHECK(contains(deferred, "  copy %0, %1, 8  ; 6:5 s1\n"));
     String pointed = proc_ir(ir, "pointed");
-    CHECK(contains(pointed, "  ; var r Vec2 slot %1 in 0 at 9:5\n"));
-    CHECK(contains(pointed, "  copy %0, %1, 8  ; 11:5 s0\n"));
+    CHECK(contains(pointed, "  ; var r Vec2 slot %1 in 1 at 9:5\n"));
+    CHECK(contains(pointed, "  copy %0, %1, 8  ; 11:5 s2\n"));
     String early = proc_ir(ir, "early");
-    CHECK(contains(early, "  ; var r Vec2 result %0 in 0 at 15:5\n"));
+    CHECK(contains(early, "  ; var r Vec2 result %0 in 1 at 15:5\n"));
     CHECK(!contains(early, "local 8 align 4"));
     CHECK(!contains(early, "copy"));
     arena_free(&a);
@@ -2922,8 +2922,8 @@ TEST(a_taken_if_branchs_local_is_in_scope_after_it) {
                                                 "    return r;\n"
                                                 "}\n"
                                                 "main :: () { }\n"));
-    CHECK(contains(proc_ir(ir, "kept"), "  ; var r Vec2 slot %3 in 0 at 3:16\n"));
-    CHECK(contains(proc_ir(ir, "placed"), "  ; var r Vec2 result %0 in 0 at 8:16\n"));
+    CHECK(contains(proc_ir(ir, "kept"), "  ; var r Vec2 slot %3 in 1 at 3:16\n"));
+    CHECK(contains(proc_ir(ir, "placed"), "  ; var r Vec2 result %0 in 1 at 8:16\n"));
     arena_free(&a);
 }
 
@@ -2940,7 +2940,7 @@ TEST(a_returned_local_passes_its_result_pointer_down) {
                                                                  "}\n"
                                                                  "main :: () { }\n")),
                              "forward");
-    CHECK(contains(forward, "  ; var v Vec2 result %0 in 0 at 4:5\n"));
+    CHECK(contains(forward, "  ; var v Vec2 result %0 in 2 at 4:5\n"));
     CHECK(contains(forward, "call @forward(%0, "));
     CHECK(!contains(forward, "local 8 align 4"));
     CHECK(!contains(forward, "copy"));
@@ -3717,9 +3717,10 @@ TEST(statements_have_positions) {
     CHECK_STR(proc_ir(ir, "add"),
               "proc @add(i64, i64) -> i64 {\n"
               "  ; source add at 1:1, body 1:32\n"
+              "  ; scope 1 in 0 at 2:5\n"
               "  ; var a int slot %2 arg 1 in 0 at 1:9\n"
               "  ; var b int slot %3 arg 2 in 0 at 1:17\n"
-              "  ; var c int slot %4 in 0 at 2:5\n"
+              "  ; var c int slot %4 in 1 at 2:5\n"
               "b0:\n"
               "  %2 = local i64\n"
               "  store i64 %0, %2\n"
@@ -3730,12 +3731,12 @@ TEST(statements_have_positions) {
               "  %6 = load i64 %3  ; 2:5 s0\n"
               "  %7 = add i64 %5, %6  ; 2:5 s0\n"
               "  store i64 %7, %4  ; 2:5 s0\n"
-              "  %8 = load i64 %4  ; 3:5 s0\n"
-              "  %9 = const i64 2  ; 3:5 s0\n"
-              "  %10 = mul i64 %8, %9  ; 3:5 s0\n"
-              "  store i64 %10, %4  ; 3:5 s0\n"
-              "  %11 = load i64 %4  ; 4:5 s0\n"
-              "  ret %11  ; 4:5 s0\n"
+              "  %8 = load i64 %4  ; 3:5 s1\n"
+              "  %9 = const i64 2  ; 3:5 s1\n"
+              "  %10 = mul i64 %8, %9  ; 3:5 s1\n"
+              "  store i64 %10, %4  ; 3:5 s1\n"
+              "  %11 = load i64 %4  ; 4:5 s1\n"
+              "  ret %11  ; 4:5 s1\n"
               "}\n");
     arena_free(&a);
 }
@@ -3760,59 +3761,60 @@ TEST(loops_and_conditions_are_at_their_keyword) {
     CHECK_STR(proc_ir(ir, "main"),
               "proc @main() -> i32 {\n"
               "  ; source main at 1:1, body 1:12\n"
-              "  ; scope 1 in 0 at 3:5\n"
-              "  ; scope 2 in 0 at 6:5\n"
-              "  ; var n int slot %0 in 0 at 2:5\n"
-              "  ; var it int slot %4 in 1 at 3:5\n"
-              "  ; var it_index int slot %5 in 1 at 3:5\n"
+              "  ; scope 1 in 0 at 2:5\n"
+              "  ; scope 2 in 1 at 3:5\n"
+              "  ; scope 3 in 1 at 6:5\n"
+              "  ; var n int slot %0 in 1 at 2:5\n"
+              "  ; var it int slot %4 in 2 at 3:5\n"
+              "  ; var it_index int slot %5 in 2 at 3:5\n"
               "b0:\n"
               "  %0 = local i64  ; 2:5 s0\n"
               "  %1 = const i64 0  ; 2:5 s0\n"
               "  store i64 %1, %0  ; 2:5 s0\n"
-              "  %2 = const i64 1  ; 3:5 s0\n"
-              "  %3 = const i64 3  ; 3:5 s0\n"
-              "  %4 = local i64  ; 3:5 s0\n"
-              "  store i64 %2, %4  ; 3:5 s0\n"
-              "  %5 = local i64  ; 3:5 s0\n"
-              "  %6 = const i64 0  ; 3:5 s0\n"
-              "  store i64 %6, %5  ; 3:5 s0\n"
-              "  %7 = cmp sgt i64 %2, %3  ; 3:5 s1\n"
-              "  branch %7, b4, b1  ; 3:5 s1\n"
+              "  %2 = const i64 1  ; 3:5 s1\n"
+              "  %3 = const i64 3  ; 3:5 s1\n"
+              "  %4 = local i64  ; 3:5 s1\n"
+              "  store i64 %2, %4  ; 3:5 s1\n"
+              "  %5 = local i64  ; 3:5 s1\n"
+              "  %6 = const i64 0  ; 3:5 s1\n"
+              "  store i64 %6, %5  ; 3:5 s1\n"
+              "  %7 = cmp sgt i64 %2, %3  ; 3:5 s2\n"
+              "  branch %7, b4, b1  ; 3:5 s2\n"
               "b1:\n"
-              "  %8 = load i64 %0  ; 4:9 s1\n"
-              "  %9 = load i64 %4  ; 4:9 s1\n"
-              "  %10 = add i64 %8, %9  ; 4:9 s1\n"
-              "  store i64 %10, %0  ; 4:9 s1\n"
-              "  jump b2  ; 3:5 s1\n"
+              "  %8 = load i64 %0  ; 4:9 s2\n"
+              "  %9 = load i64 %4  ; 4:9 s2\n"
+              "  %10 = add i64 %8, %9  ; 4:9 s2\n"
+              "  store i64 %10, %0  ; 4:9 s2\n"
+              "  jump b2  ; 3:5 s2\n"
               "b2:\n"
-              "  %11 = load i64 %4  ; 3:5 s1\n"
-              "  %12 = cmp eq i64 %11, %3  ; 3:5 s1\n"
-              "  branch %12, b4, b3  ; 3:5 s1\n"
+              "  %11 = load i64 %4  ; 3:5 s2\n"
+              "  %12 = cmp eq i64 %11, %3  ; 3:5 s2\n"
+              "  branch %12, b4, b3  ; 3:5 s2\n"
               "b3:\n"
-              "  %13 = const i64 1  ; 3:5 s1\n"
-              "  %14 = add i64 %11, %13  ; 3:5 s1\n"
-              "  store i64 %14, %4  ; 3:5 s1\n"
-              "  %15 = load i64 %5  ; 3:5 s1\n"
-              "  %16 = const i64 1  ; 3:5 s1\n"
-              "  %17 = add i64 %15, %16  ; 3:5 s1\n"
-              "  store i64 %17, %5  ; 3:5 s1\n"
-              "  jump b1  ; 3:5 s1\n"
+              "  %13 = const i64 1  ; 3:5 s2\n"
+              "  %14 = add i64 %11, %13  ; 3:5 s2\n"
+              "  store i64 %14, %4  ; 3:5 s2\n"
+              "  %15 = load i64 %5  ; 3:5 s2\n"
+              "  %16 = const i64 1  ; 3:5 s2\n"
+              "  %17 = add i64 %15, %16  ; 3:5 s2\n"
+              "  store i64 %17, %5  ; 3:5 s2\n"
+              "  jump b1  ; 3:5 s2\n"
               "b4:\n"
-              "  jump b5  ; 6:5 s0\n"
+              "  jump b5  ; 6:5 s1\n"
               "b5:\n"
-              "  %18 = load i64 %0  ; 6:5 s2\n"
-              "  %19 = const i64 0  ; 6:5 s2\n"
-              "  %20 = cmp sgt i64 %18, %19  ; 6:5 s2\n"
-              "  branch %20, b6, b7  ; 6:5 s2\n"
+              "  %18 = load i64 %0  ; 6:5 s3\n"
+              "  %19 = const i64 0  ; 6:5 s3\n"
+              "  %20 = cmp sgt i64 %18, %19  ; 6:5 s3\n"
+              "  branch %20, b6, b7  ; 6:5 s3\n"
               "b6:\n"
-              "  %21 = load i64 %0  ; 7:9 s2\n"
-              "  %22 = const i64 1  ; 7:9 s2\n"
-              "  %23 = sub i64 %21, %22  ; 7:9 s2\n"
-              "  store i64 %23, %0  ; 7:9 s2\n"
-              "  jump b5  ; 6:5 s2\n"
+              "  %21 = load i64 %0  ; 7:9 s3\n"
+              "  %22 = const i64 1  ; 7:9 s3\n"
+              "  %23 = sub i64 %21, %22  ; 7:9 s3\n"
+              "  store i64 %23, %0  ; 7:9 s3\n"
+              "  jump b5  ; 6:5 s3\n"
               "b7:\n"
-              "  %24 = const i32 0  ; 9:1 s0\n"
-              "  ret %24  ; 9:1 s0\n"
+              "  %24 = const i32 0  ; 9:1 s1\n"
+              "  ret %24  ; 9:1 s1\n"
               "}\n");
     arena_free(&a);
 }
@@ -3852,6 +3854,38 @@ TEST(checks_fail_at_their_place) {
     arena_free(&a);
 }
 
+TEST(a_while_a_jump_enters_goes_back_from_its_bodys_scope) {
+    // gdb keeps one place of a line per block that declares a variable. The
+    // first while is entered from the code before it: its test, in its
+    // scope, is the line's first place, where every iteration stops. The
+    // jump into the second is alone in its block, after the first, and has
+    // code of its own, the first place, which runs once: the jump back is in
+    // k's scope, a second place.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print_debug(&a, lower_source(&a,
+                                                          "main :: () {\n"
+                                                          "    i := 0;\n"
+                                                          "    while i < 3 {\n"
+                                                          "        j := i;\n"
+                                                          "        i = j + 1;\n"
+                                                          "    }\n"
+                                                          "    while i < 6 {\n"
+                                                          "        k := i;\n"
+                                                          "        i = k + 1;\n"
+                                                          "    }\n"
+                                                          "}\n")),
+                          "main");
+    CHECK(contains(main, "  ; scope 2 in 1 at 3:5\n"
+                         "  ; scope 3 in 2 at 4:9\n"
+                         "  ; scope 4 in 1 at 7:5\n"
+                         "  ; scope 5 in 4 at 8:9\n"));
+    CHECK(contains(main, "  jump b1  ; 3:5 s1\n"));
+    CHECK(contains(main, "  jump b1  ; 3:5 s2\n"));
+    CHECK(contains(main, "  jump b4  ; 7:5 s1\n"));
+    CHECK(contains(main, "  jump b4  ; 7:5 s5\n"));
+    arena_free(&a);
+}
+
 TEST(the_end_of_a_body_is_its_brace) {
     // The return a body's end makes, or the unreachable where its end can't
     // be reached, is at the body's '}'; main's 0 too.
@@ -3866,7 +3900,7 @@ TEST(the_end_of_a_body_is_its_brace) {
                                                 "main :: () {\n"
                                                 "    f();\n"
                                                 "}\n"));
-    CHECK(contains(proc_ir(ir, "f"), "  store i64 %1, %0  ; 2:5 s0\n  ret  ; 3:1 s0\n}\n"));
+    CHECK(contains(proc_ir(ir, "f"), "  store i64 %1, %0  ; 2:5 s0\n  ret  ; 3:1 s1\n}\n"));
     CHECK(contains(proc_ir(ir, "h"), "  unreachable  ; 6:1 s0\n}\n"));
     CHECK(contains(proc_ir(ir, "main"), "  call @f()  ; 8:5 s0\n"
                                         "  %0 = const i32 0  ; 9:1 s0\n"
@@ -3877,8 +3911,9 @@ TEST(the_end_of_a_body_is_its_brace) {
 
 TEST(scopes_follow_blocks) {
     // The body is scope 0; an if's block, an else's, a for (at its keyword)
-    // and a block statement inside it are scopes, numbered as their code
-    // comes, each in the one around it.
+    // and a block statement inside it are scopes, and so is what follows a
+    // local's declaration, numbered as their code comes, each in the one
+    // around it.
     Arena a = arena_make();
     String ir = ir_print_debug(&a, lower_source(&a,
                                                 "main :: () {\n"
@@ -3896,40 +3931,44 @@ TEST(scopes_follow_blocks) {
     String entry = proc_ir(ir, "main");
     CHECK(contains(entry, "proc @main() -> i32 {\n"
                          "  ; source main at 1:1, body 1:12\n"
-                         "  ; scope 1 in 0 at 3:14\n"
-                         "  ; scope 2 in 0 at 5:12\n"
-                         "  ; scope 3 in 0 at 8:5\n"
-                         "  ; scope 4 in 3 at 10:9\n"
-                         "  ; var x int slot %0 in 0 at 2:5\n"
-                         "  ; var y int slot %5 in 1 at 4:9\n"
-                         "  ; var y int slot %7 in 2 at 6:9\n"
-                         "  ; var it int slot %11 in 3 at 8:5\n"
-                         "  ; var it_index int slot %12 in 3 at 8:5\n"
-                         "  ; var z int slot %15 in 3 at 9:9\n"
-                         "  ; var w int slot %17 in 4 at 10:11\n"
+                         "  ; scope 1 in 0 at 2:5\n"
+                         "  ; scope 2 in 1 at 3:14\n"
+                         "  ; scope 3 in 2 at 4:9\n"
+                         "  ; scope 4 in 1 at 5:12\n"
+                         "  ; scope 5 in 4 at 6:9\n"
+                         "  ; scope 6 in 1 at 8:5\n"
+                         "  ; scope 7 in 6 at 9:9\n"
+                         "  ; scope 8 in 7 at 10:9\n"
+                         "  ; scope 9 in 8 at 10:11\n"
+                         "  ; var x int slot %0 in 1 at 2:5\n"
+                         "  ; var y int slot %5 in 3 at 4:9\n"
+                         "  ; var y int slot %7 in 5 at 6:9\n"
+                         "  ; var it int slot %11 in 6 at 8:5\n"
+                         "  ; var it_index int slot %12 in 6 at 8:5\n"
+                         "  ; var z int slot %15 in 7 at 9:9\n"
+                         "  ; var w int slot %17 in 9 at 10:11\n"
                          "b0:\n"));
-    CHECK(contains(entry, "  %4 = cmp sgt i64 %2, %3  ; 3:5 s0\n"));
-    CHECK(contains(entry, "  %5 = local i64  ; 4:9 s1\n"));
-    CHECK(contains(entry, "  %7 = local i64  ; 6:9 s2\n"));
-    CHECK(contains(entry, "  %15 = local i64  ; 9:9 s3\n"));
-    CHECK(contains(entry, "  %17 = local i64  ; 10:11 s4\n"));
+    CHECK(contains(entry, "  %4 = cmp sgt i64 %2, %3  ; 3:5 s1\n"));
+    CHECK(contains(entry, "  %5 = local i64  ; 4:9 s2\n"));
+    CHECK(contains(entry, "  %7 = local i64  ; 6:9 s4\n"));
+    CHECK(contains(entry, "  %15 = local i64  ; 9:9 s6\n"));
+    CHECK(contains(entry, "  %17 = local i64  ; 10:11 s9\n"));
     // The jumps out of the if's blocks are at each block's '}', in the
     // scope around the if (see jumps_out_of_an_if_are_at_its_braces).
-    CHECK(contains(entry, "  store i64 %6, %5  ; 4:9 s1\n  jump b3  ; 5:5 s0\n"));
-    CHECK(contains(entry, "  store i64 %8, %7  ; 6:9 s2\n  jump b3  ; 7:5 s0\n"));
+    CHECK(contains(entry, "  store i64 %6, %5  ; 4:9 s2\n  jump b3  ; 5:5 s1\n"));
+    CHECK(contains(entry, "  store i64 %8, %7  ; 6:9 s4\n  jump b3  ; 7:5 s1\n"));
     arena_free(&a);
 }
 
-TEST(a_declaration_that_hides_a_name_starts_a_scope) {
-    // Issue #104: a declaration hides an outer name only from its own end
-    // (spec 4.7), but a debugger shows a scope's variables over the whole
-    // scope. So a local that hides a global, a parameter or an outer local
-    // starts a scope of its own at its declaration, inside the current one,
-    // lasting to the end of the block, and is declared in it: its
-    // initializer still runs in the scope around it (it reads the outer
-    // name), its store and the statements after it in the new one. A
-    // declaration that hides nothing stays in its block's scope, as does
-    // one whose name only a block that has ended declared.
+TEST(a_declaration_starts_a_scope_at_its_end) {
+    // Issues #104 and #133: a name is visible only from its declaration's
+    // end (spec 4.7), but a debugger shows a scope's variables over the
+    // whole scope. So a local starts a scope of its own, inside the current
+    // one, lasting to the end of the block, and is declared in it, whether
+    // it hides a global, a parameter or an outer local or nothing: its
+    // initializer, which may read the outer name, and its store run in the
+    // scope around it, the statements after it in the new one. The names of
+    // one declaration are in one scope.
     Arena a = arena_make();
     String f = proc_ir(ir_print_debug(&a, lower_source(&a,
                                                        "g := 5;\n"
@@ -3950,29 +3989,82 @@ TEST(a_declaration_that_hides_a_name_starts_a_scope) {
                                                        "main :: () { }\n")),
                        "f");
     CHECK(contains(f, "  ; source f at 3:1, body 3:22\n"
-                      "  ; scope 1 in 0 at 5:5\n"
-                      "  ; scope 2 in 1 at 6:5\n"
-                      "  ; scope 3 in 2 at 7:9\n"
-                      "  ; scope 4 in 1 at 11:5\n"
-                      "  ; scope 5 in 4 at 12:9\n"
+                      "  ; scope 1 in 0 at 4:5\n"
+                      "  ; scope 2 in 1 at 5:5\n"
+                      "  ; scope 3 in 2 at 6:5\n"
+                      "  ; scope 4 in 3 at 7:9\n"
+                      "  ; scope 5 in 4 at 8:9\n"
+                      "  ; scope 6 in 2 at 10:5\n"
+                      "  ; scope 7 in 6 at 11:5\n"
+                      "  ; scope 8 in 7 at 12:9\n"
                       "  ; var n int slot %1 arg 1 in 0 at 3:7\n"
-                      "  ; var y int slot %2 in 0 at 4:5\n"
-                      "  ; var g int slot %5 in 1 at 5:5\n"
-                      "  ; var n int slot %10 in 3 at 7:9\n"
-                      "  ; var x int slot %14 in 3 at 8:9\n"
-                      "  ; var x int slot %16 in 1 at 10:5\n"
-                      "  ; var k int slot %18 in 5 at 12:9\n"
-                      "  ; var g int slot %19 in 5 at 12:12\n"));
-    // g := g + 10: the global read and the sum in scope 0, the store in 1.
-    CHECK(contains(f, "  %5 = local i64  ; 5:5 s0\n"
-                      "  %6 = addr @g  ; 5:5 s0\n"
-                      "  %7 = load i64 %6  ; 5:5 s0\n"));
+                      "  ; var y int slot %2 in 1 at 4:5\n"
+                      "  ; var g int slot %5 in 2 at 5:5\n"
+                      "  ; var n int slot %10 in 4 at 7:9\n"
+                      "  ; var x int slot %14 in 5 at 8:9\n"
+                      "  ; var x int slot %16 in 6 at 10:5\n"
+                      "  ; var k int slot %18 in 8 at 12:9\n"
+                      "  ; var g int slot %19 in 8 at 12:12\n"));
+    // g := g + 10: the global read, the sum and the store in scope 1, y's.
+    CHECK(contains(f, "  %5 = local i64  ; 5:5 s1\n"
+                      "  %6 = addr @g  ; 5:5 s1\n"
+                      "  %7 = load i64 %6  ; 5:5 s1\n"));
     CHECK(contains(f, "  store i64 %9, %5  ; 5:5 s1\n"));
-    // k, g := two(): the call in scope 4, the stores in 5.
-    CHECK(contains(f, "  %20, %21 = call @two()  ; 12:9 s4\n"
-                      "  store i64 %20, %18  ; 12:9 s5\n"));
+    // k, g := two(): the call and the stores in scope 7, the block's.
+    CHECK(contains(f, "  %20, %21 = call @two()  ; 12:9 s7\n"
+                      "  store i64 %20, %18  ; 12:9 s7\n"));
     // The return, after the block, is in g's scope again.
-    CHECK(contains(f, "  ret %24  ; 14:5 s1\n"));
+    CHECK(contains(f, "  ret %24  ; 14:5 s6\n"));
+    arena_free(&a);
+}
+
+TEST(a_declaration_with_more_on_its_line_is_declared_before_it) {
+    // A line whose code is in two scopes has two entries in CodeView's line
+    // table, and cdb refuses a breakpoint on it. So a declaration with more
+    // code after it on its line is in the scope that code is in: one that
+    // starts the line starts the scope before its initializer (x), and
+    // another on the line, or after the '{', is in the current one (y, and
+    // all of `one`). The line's last starts one at its end (z). A defer has
+    // no code where it's written. A name that hides one is still declared
+    // at the end (g), where its initializer's reads another.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "g := 5;\n"                             // 1
+                                                "one :: () -> int { a := g; return a; }\n"  // 2
+                                                "main :: () {\n"                        // 3
+                                                "    x := 1; y := 2; z := 3;\n"         // 4
+                                                "    p := z; defer z = p;\n"            // 5
+                                                "    g := g + 1; x = g;\n"              // 6
+                                                "}\n"));
+    String one = proc_ir(ir, "one");
+    CHECK(!contains(one, "; scope"));
+    CHECK(contains(one, "  ; var a int slot %0 in 0 at 2:20\n"));
+    String main = proc_ir(ir, "main");
+    CHECK(contains(main, "  ; scope 1 in 0 at 4:5\n"
+                         "  ; scope 2 in 1 at 4:21\n"
+                         "  ; scope 3 in 2 at 5:5\n"
+                         "  ; scope 4 in 3 at 6:5\n"));
+    CHECK(contains(main, "  ; var x int slot %0 in 1 at 4:5\n"
+                         "  ; var y int slot %2 in 1 at 4:13\n"
+                         "  ; var z int slot %4 in 2 at 4:21\n"
+                         "  ; var p int slot %6 in 3 at 5:5\n"
+                         "  ; var g int slot %8 in 4 at 6:5\n"));
+    CHECK(contains(main, "  %0 = local i64  ; 4:5 s1\n"));
+    CHECK(contains(main, "  store i64 %5, %4  ; 4:21 s1\n"));
+    arena_free(&a);
+}
+
+TEST(declarations_scopes_nest_to_a_limit) {
+    // Past MAX_DECLARATION_SCOPES declarations' scopes inside one another
+    // the rest are declared in the last, so the work a procedure of many
+    // locals takes stays bounded.
+    Arena a = arena_make();
+    const char *source = joined(&a, "main :: () {\n", chain_of(&a, "x%lld := %lld;\n", 0, 1004, 0), "}\n");
+    String main = proc_ir(ir_print_debug(&a, lower_source(&a, source)), "main");
+    CHECK_EQ(count_of(main, "  ; scope "), 1000);
+    CHECK(contains(main, " in 999 at 1000:1\n"));
+    CHECK(contains(main, " in 1000 at 1001:1\n"));
+    CHECK(contains(main, " in 1000 at 1006:1\n"));
     arena_free(&a);
 }
 
@@ -3980,7 +4072,7 @@ TEST(a_hiding_declaration_built_in_place_works_out_its_value_in_the_outer_scope)
     // Issue #274: a call's result or a literal declared into a variable goes
     // straight into its slot, but where the declaration hides a name, the
     // call and the literal's code are still in the scope around it, as a
-    // scalar's initializer is (a_declaration_that_hides_a_name_starts_a_scope):
+    // scalar's initializer is (a_declaration_starts_a_scope_at_its_end):
     // they read the outer p and q, which a debugger shows there, not the
     // inner ones, half written. Only the variables are in the new scopes.
     Arena a = arena_make();
@@ -3995,21 +4087,21 @@ TEST(a_hiding_declaration_built_in_place_works_out_its_value_in_the_outer_scope)
                                                                          "    }\n"
                                                                          "}\n")),
                           "main");
-    CHECK(contains(main, "  ; var p Vec2 slot %0 in 0 at 12:5\n"
-                         "  ; var p Vec2 slot %2 in 2 at 14:9\n"
-                         "  ; var q Vec2 slot %5 in 0 at 16:5\n"
-                         "  ; var q Vec2 slot %10 in 4 at 18:9\n"));
+    CHECK(contains(main, "  ; var p Vec2 slot %0 in 1 at 12:5\n"
+                         "  ; var p Vec2 slot %2 in 3 at 14:9\n"
+                         "  ; var q Vec2 slot %5 in 4 at 16:5\n"
+                         "  ; var q Vec2 slot %10 in 6 at 18:9\n"));
     // The inner p's call, given its slot, %2, reads the outer p, %0, in
-    // scope 1, around p's scope, 2.
-    CHECK(contains(main, "  %3 = load f32 %0  ; 14:9 s1\n"
-                         "  %4 = fptosi.sat f32 %3 to i64  ; 14:9 s1\n"
-                         "  call @make(%2, %4)  ; 14:9 s1\n"));
+    // scope 2, around p's scope, 3.
+    CHECK(contains(main, "  %3 = load f32 %0  ; 14:9 s2\n"
+                         "  %4 = fptosi.sat f32 %3 to i64  ; 14:9 s2\n"
+                         "  call @make(%2, %4)  ; 14:9 s2\n"));
     // The inner q's literal is zeroed and built in its slot, %10, from the
-    // outer q, %5, in scope 3, around q's scope, 4.
-    CHECK(contains(main, "  zero %10, 8  ; 18:9 s3\n"));
-    CHECK(contains(main, "  store f32 %16, %15  ; 18:9 s3\n"));
-    CHECK(!contains(main, " s2\n"));
-    CHECK(!contains(main, " s4\n"));
+    // outer q, %5, in scope 5, around q's scope, 6.
+    CHECK(contains(main, "  zero %10, 8  ; 18:9 s5\n"));
+    CHECK(contains(main, "  store f32 %16, %15  ; 18:9 s5\n"));
+    CHECK(!contains(main, " s3\n"));
+    CHECK(!contains(main, " s6\n"));
     arena_free(&a);
 }
 
@@ -4065,10 +4157,9 @@ TEST(ir_records_every_constant) {
 }
 
 TEST(a_constant_that_hides_a_name_starts_a_scope) {
-    // A constant is a name a debugger shows now: one that hides a
-    // constant or a variable starts a scope at its declaration, as a
-    // variable that hides does, and so does a variable that hides a
-    // constant. One hiding nothing stays in its block's scope, even after
+    // A constant is a name a debugger shows: one that hides a constant or
+    // a variable starts a scope at its declaration, as any local does.
+    // One hiding nothing stays in its block's scope, even after
     // a declaration that started one inside it (STEP, after b).
     Arena a = arena_make();
     String ir = ir_print_debug(&a, lower_source(&a,
@@ -4094,17 +4185,19 @@ TEST(a_constant_that_hides_a_name_starts_a_scope) {
     CHECK(contains(f, "  ; scope 1 in 0 at 3:11\n"));
     CHECK(contains(f, "  ; var RATIO int slot %0 in 1 at 3:11\n"));
     String main = proc_ir(ir, "main");
-    CHECK(contains(main, "  ; scope 1 in 0 at 6:5\n"
-                         "  ; scope 2 in 1 at 8:5\n"
-                         "  ; scope 3 in 2 at 9:9\n"
-                         "  ; scope 4 in 1 at 12:5\n"
-                         "  ; scope 5 in 4 at 13:9\n"
-                         "  ; scope 6 in 1 at 15:5\n"
-                         "  ; scope 7 in 6 at 16:9\n"));
-    CHECK(contains(main, "  ; var LIMIT int constant 99 in 1 at 6:5\n"));
-    CHECK(contains(main, "  ; var STEP int constant 2 in 2 at 10:9\n"));
-    CHECK(contains(main, "  ; var LIMIT int slot %6 in 5 at 13:9\n"));
-    CHECK(contains(main, "  ; var b int constant 4 in 7 at 16:9\n"));
+    CHECK(contains(main, "  ; scope 1 in 0 at 5:5\n"
+                         "  ; scope 2 in 1 at 6:5\n"
+                         "  ; scope 3 in 2 at 7:5\n"
+                         "  ; scope 4 in 3 at 8:5\n"
+                         "  ; scope 5 in 4 at 9:9\n"
+                         "  ; scope 6 in 3 at 12:5\n"
+                         "  ; scope 7 in 6 at 13:9\n"
+                         "  ; scope 8 in 3 at 15:5\n"
+                         "  ; scope 9 in 8 at 16:9\n"));
+    CHECK(contains(main, "  ; var LIMIT int constant 99 in 2 at 6:5\n"));
+    CHECK(contains(main, "  ; var STEP int constant 2 in 4 at 10:9\n"));
+    CHECK(contains(main, "  ; var LIMIT int slot %6 in 7 at 13:9\n"));
+    CHECK(contains(main, "  ; var b int constant 4 in 9 at 16:9\n"));
     arena_free(&a);
 }
 
@@ -4112,7 +4205,7 @@ TEST(a_procedure_constant_that_hides_a_name_starts_a_scope) {
     // A constant naming a procedure isn't recorded where it hides nothing
     // (TWICE: a debugger knows the procedure by its own name), but one that
     // hides a name a debugger shows starts a scope, as any hiding
-    // declaration does, and is recorded in it as the procedure's address,
+    // constant does, and is recorded in it as the procedure's address,
     // in a const.N: else a debugger would show the top-level OP, 5, where
     // OP is add. A procedure is a name a debugger shows too: the constant
     // add, which hides it, starts a scope.
@@ -4132,18 +4225,21 @@ TEST(a_procedure_constant_that_hides_a_name_starts_a_scope) {
                                                           "}\n")),
                           "main");
     CHECK(!contains(main, "; var TWICE "));
-    CHECK(contains(main, "  ; scope 1 in 0 at 6:5\n"
-                         "  ; scope 2 in 1 at 8:5\n"
-                         "  ; scope 3 in 2 at 9:9\n"));
-    CHECK(contains(main, "  ; var OP (int, int) -> int global @const.0 in 1 at 6:5\n"));
-    CHECK(contains(main, "  ; var add int constant 5 in 3 at 9:9\n"));
+    CHECK(contains(main, "  ; scope 1 in 0 at 4:5\n"
+                         "  ; scope 2 in 1 at 6:5\n"
+                         "  ; scope 3 in 2 at 7:5\n"
+                         "  ; scope 4 in 3 at 8:5\n"
+                         "  ; scope 5 in 4 at 9:9\n"
+                         "  ; scope 6 in 5 at 10:9\n"));
+    CHECK(contains(main, "  ; var OP (int, int) -> int global @const.0 in 2 at 6:5\n"));
+    CHECK(contains(main, "  ; var add int constant 5 in 5 at 9:9\n"));
     arena_free(&a);
 }
 
 TEST(a_variable_that_hides_a_procedure_starts_a_scope) {
-    // A procedure is a name a debugger shows: a variable that hides one
-    // starts a scope at its declaration, as one hiding a variable does, and
-    // so does a declaration of several names, one of which hides one.
+    // A variable that hides a procedure starts a scope at its declaration's
+    // end, as any does, and so does a declaration of several names, one of
+    // which hides one.
     Arena a = arena_make();
     String main = proc_ir(ir_print_debug(&a, lower_source(&a,
                                                           "add :: (a: int, b: int) -> int { return a + b; }\n"  // 1
@@ -4160,13 +4256,13 @@ TEST(a_variable_that_hides_a_procedure_starts_a_scope) {
                                                           "    }\n"
                                                           "}\n")),
                           "main");
-    CHECK(contains(main, "  ; scope 1 in 0 at 5:5\n"
-                         "  ; scope 2 in 1 at 6:9\n"
-                         "  ; scope 3 in 0 at 9:5\n"
-                         "  ; scope 4 in 3 at 10:9\n"));
-    CHECK(contains(main, "  ; var add int slot %2 in 2 at 6:9\n"));
-    CHECK(contains(main, "  ; var k int slot %7 in 4 at 10:9\n"));
-    CHECK(contains(main, "  ; var add int slot %8 in 4 at 10:12\n"));
+    CHECK(contains(main, "  ; scope 2 in 1 at 5:5\n"
+                         "  ; scope 3 in 2 at 6:9\n"
+                         "  ; scope 4 in 1 at 9:5\n"
+                         "  ; scope 5 in 4 at 10:9\n"));
+    CHECK(contains(main, "  ; var add int slot %2 in 3 at 6:9\n"));
+    CHECK(contains(main, "  ; var k int slot %7 in 5 at 10:9\n"));
+    CHECK(contains(main, "  ; var add int slot %8 in 5 at 10:12\n"));
     arena_free(&a);
 }
 
@@ -4245,7 +4341,7 @@ TEST(a_constant_after_a_return_is_recorded) {
     // name isn't: it would hide it only from its declaration on, where
     // there's no code, so it starts no scope, and a debugger shows the name
     // it hides (LIMIT is 12 at x := 1;). Nor is a nested block's: its scope
-    // has no code, and it makes none (main's two scopes are the if's).
+    // has no code, and it makes none (main's three are x's and the if's).
     Arena a = arena_make();
     String main = proc_ir(ir_print_debug(&a, lower_source(&a,
                                                           "LIMIT :: 12;\n"                                            // 1
@@ -4262,7 +4358,7 @@ TEST(a_constant_after_a_return_is_recorded) {
     CHECK(contains(main, "  ; var NAME string global @const.0 in 0 at 6:5\n"));
     CHECK(contains(main, "  ; var W int constant 1 in 0 at 7:"));
     CHECK(!contains(main, "; var INNER "));
-    CHECK_EQ(count_of(main, "  ; scope "), 2);
+    CHECK_EQ(count_of(main, "  ; scope "), 3);
     arena_free(&a);
 }
 
@@ -4270,8 +4366,8 @@ TEST(a_constant_after_a_block_that_returns_is_recorded) {
     // A standalone block is lowered into the IR block around it, so after
     // one that returns, the code around can't go on either: the constants
     // after it are recorded in the body's scope, but one that hides a name
-    // isn't, a procedure's (OP) included, and starts no scope (main's one
-    // scope is the block's).
+    // isn't, a procedure's (OP) included, and starts no scope (main's two
+    // are x's and the block's).
     Arena a = arena_make();
     String main = proc_ir(ir_print_debug(&a, lower_source(&a,
                                                           "LIMIT :: 12;\n"                                       // 1
@@ -4288,7 +4384,7 @@ TEST(a_constant_after_a_block_that_returns_is_recorded) {
     CHECK(!contains(main, "; var LIMIT "));
     CHECK(!contains(main, "; var OP "));
     CHECK(contains(main, "  ; var STEP int constant 2 in 0 at 9:5\n"));
-    CHECK_EQ(count_of(main, "  ; scope "), 1);
+    CHECK_EQ(count_of(main, "  ; scope "), 2);
     arena_free(&a);
 }
 
@@ -4312,12 +4408,12 @@ TEST(a_constant_after_a_hiding_one_is_in_its_blocks_scope) {
                                                           "    }\n"
                                                           "}\n")),
                           "main");
-    CHECK(contains(main, "  ; scope 1 in 0 at 4:5\n"));
-    CHECK(contains(main, "  ; scope 2 in 1 at 6:9\n"));
-    CHECK(contains(main, "  ; var LIMIT int constant 99 in 2 at 6:9\n"));
-    CHECK(contains(main, "  ; var STEP int constant 2 in 1 at 7:9\n"));
-    CHECK(contains(main, "  ; var NAME string global @const.0 in 1 at 8:9\n"));
-    CHECK(contains(main, "  ; var W int constant 1 in 1 at 9:"));
+    CHECK(contains(main, "  ; scope 2 in 1 at 4:5\n"));
+    CHECK(contains(main, "  ; scope 3 in 2 at 6:9\n"));
+    CHECK(contains(main, "  ; var LIMIT int constant 99 in 3 at 6:9\n"));
+    CHECK(contains(main, "  ; var STEP int constant 2 in 2 at 7:9\n"));
+    CHECK(contains(main, "  ; var NAME string global @const.0 in 2 at 8:9\n"));
+    CHECK(contains(main, "  ; var W int constant 1 in 2 at 9:"));
     arena_free(&a);
 }
 
@@ -4346,51 +4442,51 @@ TEST(hiding_declarations_nest_and_a_loop_body_has_them_too) {
                                                        "}\n"
                                                        "main :: () { }\n")),
                        "f");
-    CHECK(contains(f, "  ; scope 1 in 0 at 4:5\n"
-                      "  ; scope 2 in 1 at 5:9\n"
-                      "  ; scope 3 in 2 at 6:9\n"
-                      "  ; scope 4 in 3 at 7:9\n"
-                      "  ; scope 5 in 0 at 9:5\n"
-                      "  ; scope 6 in 5 at 10:9\n"
+    CHECK(contains(f, "  ; scope 2 in 1 at 4:5\n"
+                      "  ; scope 3 in 2 at 5:9\n"
+                      "  ; scope 4 in 3 at 6:9\n"
+                      "  ; scope 5 in 4 at 7:9\n"
+                      "  ; scope 6 in 1 at 9:5\n"
+                      "  ; scope 7 in 6 at 10:9\n"
                       "  ; var n int slot %2 arg 1 in 0 at 2:7\n"
                       "  ; var a []int address %1 arg 2 in 0 at 2:15\n"
-                      "  ; var x int slot %3 in 0 at 3:5\n"
-                      "  ; var n int slot %5 in 2 at 5:9\n"
-                      "  ; var g int slot %7 in 3 at 6:9\n"
-                      "  ; var x int slot %11 in 4 at 7:9\n"
-                      "  ; var it int slot %22 in 5 at 9:5\n"
-                      "  ; var it_index int slot %23 in 5 at 9:5\n"
-                      "  ; var x int slot %31 in 6 at 10:9\n"));
+                      "  ; var x int slot %3 in 1 at 3:5\n"
+                      "  ; var n int slot %5 in 3 at 5:9\n"
+                      "  ; var g int slot %7 in 4 at 6:9\n"
+                      "  ; var x int slot %11 in 5 at 7:9\n"
+                      "  ; var it int slot %22 in 6 at 9:5\n"
+                      "  ; var it_index int slot %23 in 6 at 9:5\n"
+                      "  ; var x int slot %31 in 7 at 10:9\n"));
     // In the block: each initializer in the scope the declaration before
     // it started, each store in its own.
-    CHECK(contains(f, "  %5 = local i64  ; 5:9 s1\n"
-                      "  %6 = load i64 %3  ; 5:9 s1\n"
+    CHECK(contains(f, "  %5 = local i64  ; 5:9 s2\n"
+                      "  %6 = load i64 %3  ; 5:9 s2\n"
                       "  store i64 %6, %5  ; 5:9 s2\n"
-                      "  %7 = local i64  ; 6:9 s2\n"
-                      "  %8 = load i64 %5  ; 6:9 s2\n"));
+                      "  %7 = local i64  ; 6:9 s3\n"
+                      "  %8 = load i64 %5  ; 6:9 s3\n"));
     CHECK(contains(f, "  store i64 %10, %7  ; 6:9 s3\n"
-                      "  %11 = local i64  ; 7:9 s3\n"
-                      "  %12 = load i64 %7  ; 7:9 s3\n"
+                      "  %11 = local i64  ; 7:9 s4\n"
+                      "  %12 = load i64 %7  ; 7:9 s4\n"
                       "  store i64 %12, %11  ; 7:9 s4\n"));
     // In the loop's body: the iterator's store and x's initializer in the
     // loop's scope, the store and the statement after it in x's, the jump
     // to the step and the step in the loop's.
-    CHECK(contains(f, "  store i64 %30, %22  ; 9:5 s5\n"
-                      "  %31 = local i64  ; 10:9 s5\n"
-                      "  %32 = load i64 %22  ; 10:9 s5\n"
-                      "  %33 = load i64 %2  ; 10:9 s5\n"
-                      "  %34 = add i64 %32, %33  ; 10:9 s5\n"
+    CHECK(contains(f, "  store i64 %30, %22  ; 9:5 s6\n"
+                      "  %31 = local i64  ; 10:9 s6\n"
+                      "  %32 = load i64 %22  ; 10:9 s6\n"
+                      "  %33 = load i64 %2  ; 10:9 s6\n"
+                      "  %34 = add i64 %32, %33  ; 10:9 s6\n"
                       "  store i64 %34, %31  ; 10:9 s6\n"
-                      "  %35 = load i64 %31  ; 11:9 s6\n"));
-    CHECK(contains(f, "  store i64 %37, %31  ; 11:9 s6\n"
-                      "  jump b5  ; 9:5 s5\n"
+                      "  %35 = load i64 %31  ; 11:9 s7\n"));
+    CHECK(contains(f, "  store i64 %37, %31  ; 11:9 s7\n"
+                      "  jump b5  ; 9:5 s6\n"
                       "b5:\n"
-                      "  %38 = load i64 %23  ; 9:5 s5\n"));
+                      "  %38 = load i64 %23  ; 9:5 s6\n"));
     CHECK(contains(f, "b3:\n"
-                      "  %25 = load i64 %23  ; 9:5 s5\n"));
+                      "  %25 = load i64 %23  ; 9:5 s6\n"));
     // After the loop, the outer x in the body's scope.
-    CHECK(contains(f, "  %41 = load i64 %3  ; 13:5 s0\n"
-                      "  ret %41  ; 13:5 s0\n"));
+    CHECK(contains(f, "  %41 = load i64 %3  ; 13:5 s1\n"
+                      "  ret %41  ; 13:5 s1\n"));
     arena_free(&a);
 }
 
@@ -4415,33 +4511,34 @@ TEST(jumps_out_of_an_if_are_at_its_braces) {
     CHECK_STR(proc_ir(ir, "main"),
               "proc @main() -> i32 {\n"
               "  ; source main at 1:1, body 1:12\n"
-              "  ; scope 1 in 0 at 3:15\n"
-              "  ; scope 2 in 0 at 5:22\n"
-              "  ; var x int slot %0 in 0 at 2:5\n"
+              "  ; scope 1 in 0 at 2:5\n"
+              "  ; scope 2 in 1 at 3:15\n"
+              "  ; scope 3 in 1 at 5:22\n"
+              "  ; var x int slot %0 in 1 at 2:5\n"
               "b0:\n"
               "  %0 = local i64  ; 2:5 s0\n"
               "  %1 = const i64 1  ; 2:5 s0\n"
               "  store i64 %1, %0  ; 2:5 s0\n"
-              "  %2 = load i64 %0  ; 3:5 s0\n"
-              "  %3 = const i64 0  ; 3:5 s0\n"
-              "  %4 = cmp eq i64 %2, %3  ; 3:5 s0\n"
-              "  branch %4, b1, b2  ; 3:5 s0\n"
+              "  %2 = load i64 %0  ; 3:5 s1\n"
+              "  %3 = const i64 0  ; 3:5 s1\n"
+              "  %4 = cmp eq i64 %2, %3  ; 3:5 s1\n"
+              "  branch %4, b1, b2  ; 3:5 s1\n"
               "b1:\n"
-              "  %5 = const i64 5  ; 4:9 s1\n"
-              "  store i64 %5, %0  ; 4:9 s1\n"
-              "  jump b4  ; 5:5 s0\n"
+              "  %5 = const i64 5  ; 4:9 s2\n"
+              "  store i64 %5, %0  ; 4:9 s2\n"
+              "  jump b4  ; 5:5 s1\n"
               "b2:\n"
-              "  %6 = load i64 %0  ; 5:12 s0\n"
-              "  %7 = const i64 1  ; 5:12 s0\n"
-              "  %8 = cmp eq i64 %6, %7  ; 5:12 s0\n"
-              "  branch %8, b3, b4  ; 5:12 s0\n"
+              "  %6 = load i64 %0  ; 5:12 s1\n"
+              "  %7 = const i64 1  ; 5:12 s1\n"
+              "  %8 = cmp eq i64 %6, %7  ; 5:12 s1\n"
+              "  branch %8, b3, b4  ; 5:12 s1\n"
               "b3:\n"
-              "  %9 = const i64 6  ; 6:9 s2\n"
-              "  store i64 %9, %0  ; 6:9 s2\n"
-              "  jump b4  ; 7:5 s0\n"
+              "  %9 = const i64 6  ; 6:9 s3\n"
+              "  store i64 %9, %0  ; 6:9 s3\n"
+              "  jump b4  ; 7:5 s1\n"
               "b4:\n"
-              "  %10 = const i32 0  ; 8:1 s0\n"
-              "  ret %10  ; 8:1 s0\n"
+              "  %10 = const i32 0  ; 8:1 s1\n"
+              "  ret %10  ; 8:1 s1\n"
               "}\n");
     arena_free(&a);
 }
@@ -4492,9 +4589,9 @@ TEST(variables_and_where_they_live) {
     // A scalar parameter is a slot, stored on entry with no position (the
     // prologue's work), an aggregate one the address it's passed as, each
     // with its place among the parameters; locals, it and it_index are
-    // slots; a name an inner block declares again is another variable, in
-    // a scope of its own inside that block's, from its declaration on
-    // (a_declaration_that_hides_a_name_starts_a_scope).
+    // slots, a local in the scope its declaration starts; a name an inner
+    // block declares again is another variable
+    // (a_declaration_starts_a_scope_at_its_end).
     Arena a = arena_make();
     String ir = ir_print_debug(&a, lower_source(&a,
                                                 "sum :: (n: int, a: []int) -> int {\n"
@@ -4511,15 +4608,16 @@ TEST(variables_and_where_they_live) {
                                                 "main :: () { }\n"));
     CHECK(contains(proc_ir(ir, "sum"), "proc @sum(i64, ptr) -> i64 {\n"
                                        "  ; source sum at 1:1, body 1:34\n"
-                                       "  ; scope 1 in 0 at 3:5\n"
-                                       "  ; scope 2 in 0 at 6:5\n"
-                                       "  ; scope 3 in 2 at 7:9\n"
+                                       "  ; scope 1 in 0 at 2:5\n"
+                                       "  ; scope 2 in 1 at 3:5\n"
+                                       "  ; scope 3 in 1 at 6:5\n"
+                                       "  ; scope 4 in 3 at 7:9\n"
                                        "  ; var n int slot %2 arg 1 in 0 at 1:9\n"
                                        "  ; var a []int address %1 arg 2 in 0 at 1:17\n"
-                                       "  ; var x int slot %3 in 0 at 2:5\n"
-                                       "  ; var it int slot %14 in 1 at 3:5\n"
-                                       "  ; var it_index int slot %15 in 1 at 3:5\n"
-                                       "  ; var x int slot %31 in 3 at 7:9\n"
+                                       "  ; var x int slot %3 in 1 at 2:5\n"
+                                       "  ; var it int slot %14 in 2 at 3:5\n"
+                                       "  ; var it_index int slot %15 in 2 at 3:5\n"
+                                       "  ; var x int slot %31 in 4 at 7:9\n"
                                        "b0:\n"
                                        "  %2 = local i64\n"
                                        "  store i64 %0, %2\n"
@@ -4578,9 +4676,9 @@ TEST(compiler_made_procedures_have_no_source) {
     CHECK(!contains(bounds_failed, ";"));
     CHECK(!contains(string_equal, ";"));
     String entry = proc_ir(ir, "main");
-    CHECK(contains(entry, "  call @__rig_bounds_failed(%6, %7, %3, %4, %8)  ; 4:6 s0\n"
-                          "  unreachable  ; 4:6 s0\n"));
-    CHECK(contains(entry, "  %40 = call @__rig_string_equal(%19, %22, %27, %30)  ; 6:5 s0\n"));
+    CHECK(contains(entry, "  call @__rig_bounds_failed(%6, %7, %3, %4, %8)  ; 4:6 s2\n"
+                          "  unreachable  ; 4:6 s2\n"));
+    CHECK(contains(entry, "  %40 = call @__rig_string_equal(%19, %22, %27, %30)  ; 6:5 s3\n"));
     // Their Ir_Procs say so too.
     Ir_Module *m = lower_source(&a, "main :: () { s := \"x\"; if s == \"y\" { } }\n");
     Ir_Proc *helper = m->procs[m->procs.count - 1];
@@ -4763,7 +4861,7 @@ TEST(lower_records_every_source) {
     // helper's, its block's, its variables', its instructions' and the
     // global's positions are in file 1; main's in file 0.
     CHECK(contains(ir, "  ; source helper at 1:1:1, body 1:1:27\n"));
-    CHECK(contains(ir, "  ; scope 1 in 0 at 1:3:21\n"));
+    CHECK(contains(ir, "  ; scope 2 in 1 at 1:3:21\n"));
     CHECK(contains(ir, " arg 1 in 0 at 1:1:12\n"));
     CHECK(contains(ir, " in 0 at 1:2:5\n"));
     CHECK(contains(ir, "  ; type int at 1:6:1\n"));
@@ -5907,9 +6005,10 @@ TEST(an_if_directive_makes_no_scope) {
                                                 "    z := y;\n"
                                                 "}\n"));
     String entry = proc_ir(ir, "main");
-    CHECK(!contains(entry, "; scope"));
-    CHECK(contains(entry, "  ; var y int slot %2 in 0 at 4:9\n"));
-    CHECK(contains(entry, "  %2 = local i64  ; 4:9 s0\n"));
+    CHECK_EQ(count_of(entry, "; scope"), 3);  // x's, y's and z's
+    CHECK(contains(entry, "  ; scope 3 in 2 at 6:5\n"));
+    CHECK(contains(entry, "  ; var y int slot %2 in 2 at 4:9\n"));
+    CHECK(contains(entry, "  %2 = local i64  ; 4:9 s1\n"));
     CHECK(!contains(entry, "; 3:"));
     CHECK(!contains(entry, "; 5:"));
 
@@ -5930,9 +6029,9 @@ TEST(an_if_directive_makes_no_scope) {
     CHECK(!contains(entry, "; 5:"));
     CHECK(!contains(entry, "; 6:"));
 
-    // A declaration in the taken branch that hides a global starts a scope
-    // that lasts to the end of the enclosing block, not to the branch's '}':
-    // z, and the code after the #if, are in it, and see the local G.
+    // A declaration in the taken branch starts a scope that lasts to the
+    // end of the enclosing block, not to the branch's '}': z, and the code
+    // after the #if, are inside it, and see the local G.
     ir = ir_print_debug(&a, lower_source(&a,
                                          "G := 1;\n"
                                          "main :: () {\n"
@@ -5944,7 +6043,7 @@ TEST(an_if_directive_makes_no_scope) {
     entry = proc_ir(ir, "main");
     CHECK(contains(entry, "  ; scope 1 in 0 at 4:9\n"));
     CHECK(contains(entry, "  ; var G int slot %0 in 1 at 4:9\n"));
-    CHECK(contains(entry, "  ; var z int slot %2 in 1 at 6:5\n"));
+    CHECK(contains(entry, "  ; var z int slot %2 in 2 at 6:5\n"));
     CHECK(contains(entry, "  %2 = local i64  ; 6:5 s1\n"));
     arena_free(&a);
 }
@@ -5973,7 +6072,7 @@ TEST(defer_runs_at_each_way_out_in_reverse_order) {
                                 "  ; source f at 2:1, body 2:20\n"
                                 "  ; scope 1 in 0 at 4:14\n"
                                 "  ; scope 2 in 1 at 5:15\n"
-                                "  ; scope 3 in 0 at 3:11\n"
+                                "  ; scope 3 in 1 at 3:11\n"
                                 "  ; scope 4 in 0 at 3:11\n"
                                 "  ; var early bool slot %1 arg 1 in 0 at 2:7\n"
                                 "b0:\n"
@@ -6051,7 +6150,7 @@ TEST(defer_runs_where_an_if_arm_or_a_loop_body_ends) {
                                 "  ; source g at 11:1, body 11:9\n"
                                 "  ; scope 1 in 0 at 12:5\n"
                                 "  ; scope 2 in 1 at 14:20\n"
-                                "  ; scope 3 in 1 at 13:15\n"
+                                "  ; scope 3 in 2 at 13:15\n"
                                 "  ; scope 4 in 1 at 13:15\n"
                                 "  ; var it int slot %2 in 1 at 12:5\n"
                                 "  ; var it_index int slot %3 in 1 at 12:5\n"
@@ -6282,9 +6381,12 @@ TEST(no_defer_runs_before_an_unreachable_end) {
 
 TEST(deferred_code_is_at_its_own_lines) {
     // The deferred block declares t, and is copied at the return and at the
-    // body's '}': each copy has its own slot, in its own scope, both inside
-    // the body's, at the deferred statement's '{'. Each copy's instructions
-    // are at their own lines: putchar(t), a load and a call, twice.
+    // body's '}': each copy has its own slot, in its own scope, at the
+    // deferred statement's '{', inside the scope of its way out, the if's
+    // block and the body's. t, the first local in it, is in that scope
+    // itself, or gdb would keep one place of its line for two copies in
+    // one block (start_scope). Each copy's instructions are at their own
+    // lines: putchar(t), a load and a call, twice.
     Arena a = arena_make();
     String f = proc_ir(ir_print_debug(&a, lower_source(&a,
                                                        "putchar :: (c: s32) -> s32 #foreign libc;\n"
@@ -6298,7 +6400,7 @@ TEST(deferred_code_is_at_its_own_lines) {
                                                        "main :: () {}\n")),
                        "f");
     CHECK(contains(f, "  ; scope 1 in 0 at 7:14\n"
-                      "  ; scope 2 in 0 at 3:11\n"
+                      "  ; scope 2 in 1 at 3:11\n"
                       "  ; scope 3 in 0 at 3:11\n"));
     CHECK(contains(f, "  ; var t s32 slot %3 in 2 at 4:9\n"));
     CHECK(contains(f, "  ; var t s32 slot %7 in 3 at 4:9\n"));
@@ -6306,6 +6408,73 @@ TEST(deferred_code_is_at_its_own_lines) {
     CHECK_EQ(count_of(f, "; 5:9 s"), 4);
     CHECK_EQ(count_of(f, "; 5:9 s2\n"), 2);
     CHECK_EQ(count_of(f, "; 5:9 s3\n"), 2);
+    arena_free(&a);
+}
+
+TEST(a_deferred_block_declares_its_first_local) {
+    // In a copy of deferred code, a block's first local is in the block's
+    // own scope, so that gdb keeps a place of each of its lines for each
+    // copy (start_scope): t in the copy's, w in the loop's, whose jumps to
+    // its test then stay in its scope. The second starts one at its end, as
+    // any local does (u).
+    Arena a = arena_make();
+    String f = proc_ir(ir_print_debug(&a, lower_source(&a,
+                                                       "f :: (n: int) {\n"             // 1
+                                                       "    defer {\n"                 // 2
+                                                       "        t := n;\n"             // 3
+                                                       "        u := t;\n"             // 4
+                                                       "        if u == 1 { t = 1; }\n" // 5
+                                                       "        while t < 9 {\n"       // 6
+                                                       "            w := t;\n"         // 7
+                                                       "            t = w + u;\n"      // 8
+                                                       "        }\n"
+                                                       "    }\n"
+                                                       "}\n"
+                                                       "main :: () {}\n")),
+                       "f");
+    CHECK(contains(f, "  ; scope 1 in 0 at 2:11\n"
+                      "  ; scope 2 in 1 at 4:9\n"
+                      "  ; scope 3 in 2 at 5:19\n"
+                      "  ; scope 4 in 2 at 6:9\n"));
+    CHECK_EQ(count_of(f, "  ; scope "), 4);
+    CHECK(contains(f, " in 1 at 3:9\n"));
+    CHECK(contains(f, " in 2 at 4:9\n"));
+    CHECK(contains(f, " in 4 at 7:13\n"));
+    CHECK_EQ(count_of(f, "  ; 6:9 s2\n"), 1);  // the jump into the loop
+    arena_free(&a);
+}
+
+TEST(deferred_code_is_in_the_scope_of_its_way_out) {
+    // Each copy of the defer is inside the scope its way out is in, so a
+    // debugger shows y in it, and the blocks the way out leaves are in one
+    // piece, but outside a scope that hides a name it may read: the inner
+    // loop's, whose it is another (the copy at the return, in y's scope, not
+    // in the inner loop's).
+    Arena a = arena_make();
+    String f = proc_ir(ir_print_debug(&a, lower_source(&a,
+                                                       "putchar :: (c: s32) -> s32 #foreign libc;\n"  // 1
+                                                       "f :: () {\n"                         // 2
+                                                       "    for 1..3 {\n"                    // 3
+                                                       "        defer putchar(1);\n"         // 4
+                                                       "        y := it;\n"                  // 5
+                                                       "        if y == 1 { continue; }\n"   // 6
+                                                       "        for 1..2 {\n"                // 7
+                                                       "            w := it;\n"              // 8
+                                                       "            if w == 2 { return; }\n" // 9
+                                                       "        }\n"
+                                                       "    }\n"
+                                                       "}\n"
+                                                       "main :: () {}\n")),
+                       "f");
+    CHECK(contains(f, "  ; scope 1 in 0 at 3:5\n"
+                      "  ; scope 2 in 1 at 5:9\n"
+                      "  ; scope 3 in 2 at 6:19\n"
+                      "  ; scope 4 in 3 at 4:15\n"
+                      "  ; scope 5 in 2 at 7:9\n"
+                      "  ; scope 6 in 5 at 8:13\n"
+                      "  ; scope 7 in 6 at 9:23\n"
+                      "  ; scope 8 in 2 at 4:15\n"
+                      "  ; scope 9 in 2 at 4:15\n"));
     arena_free(&a);
 }
 
@@ -6336,11 +6505,11 @@ TEST(a_deferred_statement_that_is_not_a_block_is_a_block_for_defer) {
                                                        "}\n"
                                                        "main :: () {}\n")),
                        "k");
-    CHECK(contains(k, "  ; scope 2 in 0 at 2:11\n"
+    CHECK(contains(k, "  ; scope 2 in 1 at 2:11\n"
                       "  ; scope 3 in 0 at 2:11\n"));
     CHECK_EQ(count_of(k, "; var m int "), 2);
-    CHECK_EQ(count_of(k, " in 2 at 2:22\n"), 1);
-    CHECK_EQ(count_of(k, " in 3 at 2:22\n"), 1);
+    CHECK(contains(k, "  ; var m int slot %3 in 2 at 2:22\n"));
+    CHECK(contains(k, "  ; var m int slot %5 in 3 at 2:22\n"));
     CHECK(contains(k, "  ; var M int constant 2 in 2 at 2:30\n"));
     CHECK(contains(k, "  ; var M int constant 2 in 3 at 2:30\n"));
     arena_free(&a);
@@ -7577,18 +7746,18 @@ TEST(push_context_pushes_an_address) {
               "}\n");
     String main = proc_ir(ir_print_debug(&a, m), "main");
     CHECK_EQ(count_of(main, "; var context *Context slot"), 3);
-    CHECK(contains(main, "; scope 1 in 0 at 4:20\n"));
-    CHECK(contains(main, "; scope 2 in 0 at 5:25\n"));
-    CHECK(contains(main, "; var context *Context slot %6 artificial in 1 at 4:5\n"));
-    CHECK(contains(main, "; var context *Context slot %11 artificial in 2 at 5:5\n"));
+    CHECK(contains(main, "; scope 2 in 1 at 4:20\n"));
+    CHECK(contains(main, "; scope 3 in 1 at 5:25\n"));
+    CHECK(contains(main, "; var context *Context slot %6 artificial in 2 at 4:5\n"));
+    CHECK(contains(main, "; var context *Context slot %11 artificial in 3 at 5:5\n"));
     // All of a push's instructions are at its keyword: make's call and its
     // copy in the scope around, each block's slot and its store in the
     // block's own, so a debugger doesn't show the block's context before
     // its slot is filled. Each is named by its index in b0 above, from 0.
     struct { s64 n; s32 scope, line, col; } where[] = {
-        {8, 1, 4, 5},  {9, 1, 4, 5},   // %6 = local ptr; store ptr %4, %6
-        {15, 0, 5, 5}, {16, 0, 5, 5},  // call @make(%9, %10); copy %8, %9, 56
-        {17, 2, 5, 5}, {18, 2, 5, 5},  // %11 = local ptr; store ptr %8, %11
+        {8, 2, 4, 5},  {9, 2, 4, 5},   // %6 = local ptr; store ptr %4, %6
+        {15, 1, 5, 5}, {16, 1, 5, 5},  // call @make(%9, %10); copy %8, %9, 56
+        {17, 3, 5, 5}, {18, 3, 5, 5},  // %11 = local ptr; store ptr %8, %11
     };
     for (s64 i = 0; i < (s64)(sizeof where / sizeof where[0]); i++) {
         Ir_Instr *instr = instr_of(m, "main", where[i].n);
@@ -8485,8 +8654,8 @@ TEST(a_switch_lowers_its_value_once) {
     }
     // Each null check's panic is at the `==`, 3:10; each call at the `if`.
     CHECK_EQ(count_of(main, "panic @str."), 3);
-    CHECK_EQ(count_of(main, "  ; 3:10 s0\n"), 3);
-    CHECK_EQ(count_of(main, ")  ; 3:5 s0\n"), 3);
+    CHECK_EQ(count_of(main, "  ; 3:10 s1\n"), 3);
+    CHECK_EQ(count_of(main, ")  ; 3:5 s1\n"), 3);
     arena_free(&a);
 }
 
@@ -9240,19 +9409,19 @@ TEST(module_symbols_are_unique) {
     arena_free(&a);
 }
 
-TEST(a_variable_that_hides_a_modules_name_starts_a_scope) {
+TEST(a_variable_that_hides_a_modules_name_is_outside_deferred_code) {
     // A debugger shows a module's global m.count and procedure m.helper by
     // their Rig names, count and helper (spec 10.7): a local of the
-    // program named as one hides it, and starts a scope at its declaration
-    // (see a_declaration_that_hides_a_name_starts_a_scope); x, which hides
-    // nothing, stays in the body's.
+    // program named as one hides it, so a copy of deferred code from
+    // outside its scope isn't put in it: the defer's, at the '}', is in x's.
     Arena a = arena_make();
-    String dir = checker_test_directory(&a, "a_variable_that_hides_a_modules_name_starts_a_scope");
+    String dir = checker_test_directory(&a, "a_variable_that_hides_a_modules_name_is_outside_deferred_code");
     write_scope_module(&a, dir, "m", "module.rig", "count := 0;\nhelper :: () {}\n");
     String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str("#import \"m\";\n"
                                   "main :: () {\n"
                                   "    x := 1;\n"
+                                  "    defer x = count;\n"
                                   "    count := 2;\n"
                                   "    helper := 3;\n"
                                   "}\n")));
@@ -9261,11 +9430,12 @@ TEST(a_variable_that_hides_a_modules_name_starts_a_scope) {
     CHECK(m != nullptr);
     if (m) {
         String main = proc_ir(ir_print_debug(&a, m), "main");
-        CHECK(contains(main, "  ; scope 1 in 0 at 4:5\n"
-                             "  ; scope 2 in 1 at 5:5\n"));
-        CHECK(contains(main, "  ; var x int slot %4 in 0 at 3:5\n"
-                             "  ; var count int slot %6 in 1 at 4:5\n"
-                             "  ; var helper int slot %8 in 2 at 5:5\n"));
+        CHECK(contains(main, "  ; scope 2 in 1 at 5:5\n"
+                             "  ; scope 3 in 2 at 6:5\n"
+                             "  ; scope 4 in 1 at 4:11\n"));
+        CHECK(contains(main, "  ; var x int slot %4 in 1 at 3:5\n"
+                             "  ; var count int slot %6 in 2 at 5:5\n"
+                             "  ; var helper int slot %8 in 3 at 6:5\n"));
     }
     arena_free(&a);
 }

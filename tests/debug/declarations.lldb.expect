@@ -1,0 +1,97 @@
+declarations`main at declarations.rig:31
+-> 31
+putchar(97);
+use of undeclared identifier 'h'
+declarations`half(context=0x
+n=1) at declarations.rig:16
+-> 16
+p := malloc(8);
+use of undeclared identifier 'p'
+declarations`half(context=0x
+n=1) at declarations.rig:18
+-> 18
+x := n / 2;
+declarations`half(context=0x
+n=1) at declarations.rig:19
+-> 19
+if x == 0 {
+(unsigned char *) p = 0x
+(long) x = 0
+declarations`half(context=0x
+n=1) at declarations.rig:17
+-> 17
+defer free(p);
+(unsigned char *) p = 0x
+(long) x = 0
+use of undeclared identifier 'y'
+declarations`half(context=0x
+n=6) at declarations.rig:16
+-> 16
+p := malloc(8);
+declarations`half(context=0x
+n=6) at declarations.rig:22
+-> 22
+y := x * 10;
+(unsigned char *) p = 0x
+(long) x = 3
+declarations`half(context=0x
+n=6) at declarations.rig:23
+-> 23
+return y;
+(unsigned char *) p = 0x
+(long) x = 3
+(long) y = 30
+declarations`half(context=0x
+n=6) at declarations.rig:17
+-> 17
+defer free(p);
+(unsigned char *) p = 0x
+(long) x = 3
+(long) y = 30
+declarations`main at declarations.rig:34
+-> 34
+a, b := both(k);
+(long) h = -1
+(long) k = 30
+declarations`main at declarations.rig:35
+-> 35
+zero: int;
+(long) h = -1
+(long) k = 30
+(long) a = 30
+(long) b = 60
+declarations`main at declarations.rig:36
+-> 36
+sum := a + b;
+(long) a = 30
+(long) b = 60
+(long) zero = 0
+declarations`main at declarations.rig:39
+-> 39
+w := i * 7;
+(long) i = 0
+use of undeclared identifier 'w'
+declarations`main at declarations.rig:40
+-> 40
+i += 1;
+(long) w = 0
+declarations`main at declarations.rig:39
+-> 39
+w := i * 7;
+declarations`main at declarations.rig:40
+-> 40
+i += 1;
+(long) w = 7
+declarations`main at declarations.rig:42
+-> 42
+while i < 4 {
+(long) i = 2
+declarations`main at declarations.rig:42
+-> 42
+while i < 4 {
+(long) i = 3
+declarations`main at declarations.rig:42
+-> 42
+while i < 4 {
+(long) i = 4
+!(long) v =
