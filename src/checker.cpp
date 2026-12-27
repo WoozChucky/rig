@@ -836,15 +836,11 @@ static String imported_name(Checker *c, s32 scope) {
 // order: "'Color' is both raylib's (at PATH:L:C) and paint's (at PATH:L:C);
 // import one by name, as in R :: #import "raylib";", the letter the first
 // module's name's, uppercased, each module named as its #import names it
-// (imported_name). Looked up again in a generic's instance, it's only noted
-// (Checker.ambiguous_again).
+// (imported_name).
 static void say_ambiguous(Checker *c, String name, Position at, Ast *first, Ast *second) {
     s32 bytes[3];
     String key = position_key(at, bytes);
-    if (table_get(&c->ambiguous, key)) {
-        if (c->diag->context.count) array_add(&c->ambiguous_again, {at, c->diag->context});
-        return;
-    }
+    if (table_get(&c->ambiguous, key)) return;
     table_put(&c->ambiguous, string_copy(c->arena, key), true);
     String one = imported_name(c, check_scope_of(c, first->pos.file));
     String other = imported_name(c, check_scope_of(c, second->pos.file));
@@ -6493,7 +6489,6 @@ static void free_checker_fields(Checker *c) {
     for (s64 i = 0; i < c->file_imports.count; i++) array_free(&c->file_imports[i]);
     array_free(&c->file_imports);
     table_free(&c->ambiguous);
-    array_free(&c->ambiguous_again);
     array_free(&c->withdrawn_messages);
     array_free(&c->unsized_c_parts);
     array_free(&c->scopes);
@@ -6958,21 +6953,14 @@ static bool inside_declaration(Position at, Ast_Const *k) {
 // of a constant that has a type, `X :: cast(Y) 1;` with `Y :: 5;`. That one
 // is withdrawn only for another that says the same mistake, so k's answer
 // doesn't wait on it, nor is it k's own note, k having none. A note of a
-// constant with no type, k's or another's, isn't k's mistake. That two
-// imports have a name, said once, in one instance, is k's mistake in each
-// that looked the name up (Checker.ambiguous_again). note_of[m] is the
-// constant message m is a note of, null for any other message.
-static bool holds_own_mistake(Checker *c, Array<Ast_Const *> note_of, Ast_Const *k, String instance) {
-    Diagnostics *d = c->diag;
+// constant with no type, k's or another's, isn't k's mistake. note_of[m] is
+// the constant message m is a note of, null for any other message.
+static bool holds_own_mistake(Diagnostics *d, Array<Ast_Const *> note_of, Ast_Const *k, String instance) {
     for (s64 m = 0; m < d->messages.count; m++) {
         Diagnostic *said = &d->messages[m];
         bool same_instance = !said->context.count || string_eq(said->context, instance);
         bool a_mistake = !note_of[m] || note_of[m]->type;
         if (same_instance && a_mistake && inside_declaration(said->pos, k)) return true;
-    }
-    for (s64 i = 0; i < c->ambiguous_again.count; i++) {
-        Ambiguous_Again *again = &c->ambiguous_again[i];
-        if (inside_declaration(again->at, k) && string_eq(again->instance, instance)) return true;
     }
     return false;
 }
@@ -7014,11 +7002,9 @@ static Ast_Const *follow_alias(Checker *c, Ast_Const *k, Ast_Const **alias) {
 // first (spec 4.8), so only that one's notes go. Each instance of a generic
 // procedure clones its local constants at the same places, so a message
 // said in an instance (Diagnostic.context) is X's own only when said in the
-// note's: another instance's X is another constant (but that two imports
-// have a name, said in one instance alone, is a mistake in each that looked
-// it up: holds_own_mistake). One said in none, a top-level constant's
-// (resolve_global enters no instance) or the generic's own
-// (check_generic_names), may be. Whether X has a mistake of its own is
+// note's: another instance's X is another constant. One said in none, a
+// top-level constant's (resolve_global enters no instance) or the generic's
+// own (check_generic_names), may be. Whether X has a mistake of its own is
 // worked out once for each instance its notes are said in
 // (holds_own_mistake), not for each note, and the notes are withdrawn
 // together, in one pass (diag_withdraw); nothing sorts the messages before:
@@ -7087,7 +7073,7 @@ static s64 withdraw_repeated_not_a_type(Checker *c, s64 said_before) {
             for (s64 b = 0; b < address.count; b++) array_add(&key, address.data[b]);
             for (s64 b = 0; b < instance.count; b++) array_add(&key, instance.data[b]);
             bool *known = table_get(&own_mistake, {key.data, key.count});
-            bool own = known ? *known : holds_own_mistake(c, note_of, constant, instance);
+            bool own = known ? *known : holds_own_mistake(d, note_of, constant, instance);
             if (!known) table_put(&own_mistake, string_copy(&keys, {key.data, key.count}), own);
             if (own) withdraw[message] = true;
         }

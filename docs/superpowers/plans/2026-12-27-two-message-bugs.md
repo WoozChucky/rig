@@ -56,6 +56,7 @@
 - `*u8 *p = null;`, a `*` before the type too, with `u8` ambiguous, isn't seen by fact 7's line: `unknown identifier 'p'` at its uses, new for `u8`, as main says for any other ambiguous name.
 - In a generic's body `u8 *p = null;` is `unknown identifier 'p'`, ambiguous or not, as on main.
 - Each use of an alias under way now walks its chain: 2000 parameters of an alias 900 names long take 0.1 s to check instead of 0.03.
+- An ambiguity is said once, in the first instance of a generic that looks the name up. So `f :: (a: $T) { N :: u8 + 1; z: N; }`, with `u8` ambiguous and two instances, says `'N' is not a type` too, for the second: two errors where main gives three. Noting each instance's lookup would drop it, and was tried: 45 lines with its tests, too much for that program.
 
 ## Global Constraints
 
