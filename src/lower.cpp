@@ -5209,10 +5209,12 @@ static bool line_declares(Lowering *l, Ast_Block *block, s64 i, s32 end_line, Ir
 // those declared before their line's code starts here, before the line's
 // first statement with code, unless the line has code already, as after a
 // block's '{' on it: then they're declared in the current scope, which that
-// code is in or around.
+// code is in or around. A line is looked at once, at that statement: at each
+// of its statements, a line of many would take time that grows with their
+// square.
 static void lower_statements(Lowering *l, Ast_Block *block, Ast_Proc *source) {
     s32 end_line = l->next_line;
-    s32 line = 0;  // the last one a statement with code began on
+    s32 line = 0;  // the last one looked at: a statement with code began on it
     for (s64 i = 0; i < block->statements.count; i++) {
         Ast *s = block->statements[i];
         bool may_hold_constants = s->kind == AST_CONST || s->kind == AST_IF_DIRECTIVE;

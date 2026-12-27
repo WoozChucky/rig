@@ -6713,6 +6713,39 @@ TEST(deferred_code_is_outside_the_scopes_that_hide_what_it_may_read) {
     arena_free(&a);
 }
 
+TEST(a_lines_scope_starts_once_after_its_constants_and_defers) {
+    // What starts a line's scope is its first statement with code: a
+    // constant has none and a defer has its code at the ways out, so a
+    // deferred statement on the line of a local that hides what it may read
+    // (x, a using parameter's field) is outside that local's scope.
+    Arena a = arena_make();
+    const char *before = "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                         "P :: struct { x: int; }\n"
+                         "f :: (using p: P, n: int) {\n";  // 3
+    const char *lines[] = {"    defer putchar(1); x := n; putchar(2);\n",
+                           "    C :: 5; defer putchar(1); x := n; putchar(2);\n"};
+    const char *scopes[] = {"  ; scope 1 in 0 at 4:23\n  ; scope 2 in 0 at 4:11\n",
+                            "  ; scope 1 in 0 at 4:31\n  ; scope 2 in 0 at 4:19\n"};
+    for (s64 i = 0; i < 2; i++) {
+        String f = debug_f(&a, joined(&a, before, joined(&a, lines[i], "}\nmain :: () {}\n")));
+        CHECK(contains(f, scopes[i]));
+        CHECK_EQ(count_of(f, "  ; scope "), 2);
+    }
+    // One scope for the whole line, also after a declaration with no code.
+    String f = debug_f(&a, joined(&a, before, "    a: int = ---; b := n; putchar(2);\n}\nmain :: () {}\n"));
+    CHECK_EQ(count_of(f, "  ; scope "), 1);
+    CHECK(contains(f, "  ; scope 1 in 0 at 4:5\n"));
+    // A block on the line of the code before it: x is in the block's scope,
+    // which the copy at its way out is then outside of.
+    f = debug_f(&a, joined(&a, before, "    defer putchar(1);\n"
+                                       "    if n == 1 { x := n; putchar(2); return; }\n"
+                                       "}\nmain :: () {}\n"));
+    CHECK(contains(f, "  ; scope 1 in 0 at 5:15\n"
+                      "  ; scope 2 in 0 at 4:11\n"));
+    CHECK(contains(f, " in 1 at 5:17\n"));
+    arena_free(&a);
+}
+
 TEST(a_constant_that_hides_a_name_not_shown_stays_in_its_blocks_scope) {
     // A body's constant that hides a name no debugger shows, a using
     // parameter's field, is in its block's scope, as one that hides nothing
