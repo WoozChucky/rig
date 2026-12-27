@@ -853,7 +853,7 @@ static Ir_Instr *emit_call_indirect(Lowering *l, s32 callee, Ir_Proc *signature,
 // what a name it will declare hides (name_hides).
 static s32 new_scope(Lowering *l, Position pos, Ir_Hides hides = HIDES_NOTHING) {
     s32 declarations = l->scope < 0 ? 0 : l->proc->scopes[l->scope].declarations;
-    array_add(&l->proc->scopes, Ir_Scope{l->scope, pos, hides, false, false, declarations});
+    array_add(&l->proc->scopes, Ir_Scope{l->scope, pos, hides, false, false, -1, declarations});
     return (s32)(l->proc->scopes.count - 1);
 }
 
@@ -889,7 +889,7 @@ static void start_scope(Lowering *l, Position pos, Ir_Hides hides, bool of_local
         return;
     }
     s32 scope = new_scope(l, pos, hides);
-    l->proc->scopes[scope].of_local = of_local && hides == HIDES_NOTHING;
+    l->proc->scopes[scope].of_local = of_local && hides != HIDES_SHOWN;
     l->proc->scopes[scope].declarations++;
     place(l, pos, scope);
 }
@@ -4005,8 +4005,11 @@ static s32 scope_of_copy(Lowering *l, Deferred d) { return outside_hiding(l, l->
 static void lower_deferred(Lowering *l, Deferred d, Ast_Proc *source) {
     Ast *statement = d.defer->statement;
     Position at = statement_position(statement);
-    place(l, at, scope_of_copy(l, d));
+    s32 outside = scope_of_copy(l, d);
+    bool left = outside != l->scope;
+    place(l, at, outside);
     l->scope = new_scope(l, at);
+    if (left) l->proc->scopes[l->scope].reached = d.scope;
     l->context = d.context;
     bool repeating = l->repeating;
     l->repeating = repeating || d.copied;

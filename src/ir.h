@@ -559,9 +559,12 @@ struct Ir_Scope {
     Ir_Hides hides = HIDES_NOTHING;  // the most a name declared in it does: a copy of deferred code
                             // from outside it isn't put in it when one hides any (lower.cpp's
                             // scope_of_copy)
-    bool of_local = false;  // a local's declaration that hides nothing started it: optimised code
-                            // is described without it (llvm_backend.cpp's begin_procedure_debug_info)
+    bool of_local = false;  // a local's declaration that hides no name a debugger shows started it:
+                            // optimised code is described without it (llvm_backend.cpp's
+                            // begin_procedure_debug_info)
     bool has_local = false; // a local is declared in it, not only in the scopes inside it
+    s32 reached = -1;       // for a copy of deferred code outside a scope that hides a name, the one
+                            // the defer was reached in: what it's inside in optimised code
     s32 declarations = 0;   // the scopes declarations started among it and those around it
 };
 

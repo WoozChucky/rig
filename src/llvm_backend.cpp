@@ -1601,13 +1601,15 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
     // lexical block inside its parent, which comes before it, in the
     // procedure's file. But optimised, the one a local's declaration starts
     // stands for its parent, as if the local were declared for the whole
-    // block, when it hides no name (Ir_Scope.of_local). There a debugger
-    // knows where a local has a value, and which, from LLVM's records of
-    // each value it's given, not from a slot, so it shows none before the
-    // declaration, and LLVM drops the records outside the local's scope: a
-    // declaration's store is outside it, and what is known of the value
-    // there would be lost (<value unavailable> where the whole block's
-    // scope shows it).
+    // block, unless it hides a name a debugger shows (Ir_Scope.of_local).
+    // There a debugger knows where a local has a value, and which, from
+    // LLVM's records of each value it's given, not from a slot, so it shows
+    // none before the declaration, and LLVM drops the records outside the
+    // local's scope: a declaration's store is outside it, and what is known
+    // of the value there would be lost (<value unavailable> where the whole
+    // block's scope shows it). A copy of deferred code outside a scope that
+    // hides a name would then still be in that name's block, so it's where
+    // its defer was reached instead (Ir_Scope.reached).
     body->scopes = arena_new_array<LLVMMetadataRef>(a, p->scopes.count);
     body->scope_count = p->scopes.count;
     body->scopes[0] = subprogram;
@@ -1620,7 +1622,8 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
             body->scopes[i] = body->scopes[s->parent];
             continue;
         }
-        body->scopes[i] = LLVMDIBuilderCreateLexicalBlock(b->debug, body->scopes[s->parent], file,
+        s32 parent = b->optimize && s->reached >= 0 ? s->reached : s->parent;
+        body->scopes[i] = LLVMDIBuilderCreateLexicalBlock(b->debug, body->scopes[parent], file,
                                                           (unsigned)s->pos.line, (unsigned)s->pos.col);
     }
 }
