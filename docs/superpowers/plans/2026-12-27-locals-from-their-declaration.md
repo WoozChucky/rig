@@ -1,0 +1,114 @@
+# A Debugger Shows a Local Only from Its Declaration On
+
+**Goal:** stopped before a local's declaration, or at it, a debugger doesn't list the local; from the declaration's end on it does, with its value (issue #133). In gdb, cdb and lldb.
+
+## Why
+
+A debugger shows a lexical block's variables over the whole block, and today only a local that hides a name starts a block. So at `p := malloc(64);`, a procedure's first line, cdb lists `p`, `x`, `y` and `z`, each with what the stack happened to hold (`y = 0n2291490170848`).
+
+A prototype of the design below was measured against e1ef15ca: the 320 programs of tests/run and tests/debug, with a breakpoint on every line, and 117 made at random of nested blocks, loops, defers, hiding names and ways out.
+
+| | Windows (cdb) | Linux (gdb) |
+|---|---|---|
+| `.text` that differs, debug and `--optimize` | 0 | 0 |
+| Local listed at a stop, over all stops, that main lists and the prototype doesn't | 66,640 | 98,945 |
+| Of those, in scope at the stop | 0 | 0 |
+| Local listed at its own declaration's line or before it, deferred lines apart: main, prototype | not counted | 74,696, 147 |
+| Stops, repository's programs: main, prototype | 9,069, 9,069 | 11,367, 11,372 (deferred lines' copies) |
+| Lines newly refused, or with fewer places | 0 | 0 |
+| Lines main refuses and the prototype takes (random programs) | 250 | |
+
+The 147 are the exceptions below: 144 on lines that hold more than the declaration, and 3 at a `while` line on the way back from its body. Deferred lines are left out because a local declared after the `defer` is rightly listed there, at a way out past it.
+
+The debug information grows by 4 to 6% in a .pdb and 9 to 10% in DWARF (bench 4.6% and 9.5%, Basic's tests 4.3% and 9.6%, rig-json's 5.5% and 9.8%), and by nothing with `--optimize`; compile time by about 2%, which is within the noise.
+
+## Decisions
+
+- **Every local's declaration starts a scope at its end**, after all its code: the initializer and the store (today a hiding local's store is inside its scope). It lasts to the block's end. A declaration of several names starts one for all. With no initializer the scope starts after the zeroing; with `---`, which has no code, at the next statement. A returned local kept in the caller's memory and a `using` local are declared like any other.
+- **Constants stay over their block**, but one that hides a name, as today. A constant is never garbage, needs no code, and in a scope started late it could be in one with no code and never be shown.
+- **Not moved:** a loop's `it` and `it_index` (set at the loop's own line, in the loop's scope), a tagged union switch's `it`, a `push_context`'s `context`, parameters and `result$`. The compiler's own hidden slots aren't described at all.
+- **Nothing special for a declaration with no code after it**, last in its block or before code that can't go on: its scope has no code and LLVM drops it. There's no line left to stop at. Statements after a `return` aren't lowered, as today.
+- **A run of declarations doesn't share a scope.** Each has code, so sharing would show the second too early; the ones without (`---`) give nested scopes of equal range, which cost a few bytes.
+- **A line is never in two scopes.** cdb refuses a breakpoint on a line whose code is in two scopes. So a local with more code after it on its line (`case 1; x := 10; print(x);`), up to the block's `}`, is declared before the line's code, unless it hides a name. No stop tells the difference: a line is a debugger's step.
+- **A copy of deferred code is in its way out's scope**, not in the scope the `defer` was reached in; but outside each scope that hides a name the deferred code sees. Otherwise `p := f(); defer free(p); x := g(); if x == 0 { return; } y := ...` puts `x`'s scope in pieces, and CodeView, which describes no block in pieces, shows `x` and `y` in `p`'s, `<value unavailable>`; and `x` is lost at the deferred line, where main shows it. With it, only a scope that hides a name can be in pieces, so cdb shows better than main what a `return` leaves.
+- **In a copy of deferred code, a block's first local is in the block's own scope**, as today. gdb keeps one place of a line per block, and LLVM writes only a block that declares a variable itself. Without this, a breakpoint in `defer { a(); t := f(); g(t); }` with two `return`s in one block stops at the first copy only (main: at both).
+- **A `while`'s jump back is in the scope its body ends in**, when the jump into the loop has code of its own. That's gdb's rule again: main has the loop's locals in the loop's scope, and stops at the `while` at every iteration. With them moved, it would stop at the entry only. At those stops the body's locals are listed too, with their last values.
+- **At most 1000 declarations' scopes inside one another.** LLVM recurses over them and walks up from each instruction. A later declaration goes in the scope that's current, so it's shown from the 1000th on.
+- **Optimised, a local that hides nothing stays in its block's scope** (llvm_backend.cpp folds the scope into its parent). LLVM records where such a local has a value, so none is shown before it does, and it drops the records outside the variable's scope: without this, a value main shows is `<value unavailable>` at 353 places on Windows and 83 on Linux.
+- **`hides_a_name` stays:** for constants, for the copies of deferred code and for a declaration with more on its line.
+
+## Limits
+
+20,000 locals in one block, a release `rig`, the whole build. No crash and no more memory with the bound; the debuggers read 20,000 nested blocks (cdb) and 5,000 (gdb).
+
+| | main | no bound | bound 1000 |
+|---|---|---|---|
+| Windows, `xN := N;` | 0.6 s | 6.7 s | 0.9 s |
+| Windows, `xN := f(N);` | 1.4 s | 10.2 s | 2.9 s |
+| Linux, `xN := N;` | 0.4 s | stack overflow in LLVM | 1.0 s |
+| Linux, `xN := f(N);` | 1.4 s | not measured | 2.5 s |
+
+5,000 locals cost 0.1 s more, 1,000 about 0.02 s. The bound counts hiding declarations too: on main 20,000 locals that each hide a global overflow the stack on Linux and take 6 s on Windows, and with it under 1 s on both.
+
+Two debuggers' limits stay. A block that hides a name, left through deferred code, is still in pieces on Windows (defer_return.rig pins it). And the first local of a deferred block is listed from its `{`.
+
+## Files
+
+- src/ir.h: `Ir_Scope` gets `hides`, `of_local`, `has_local`, `declarations`; "Scopes" and "Constants" say the new rules.
+- src/lower.cpp: `start_scope`, `declares_at_line`, `scope_of_copy`, `has_code`, `new_for_scope`; their callers: the declarations, `lower_deferred`, `lower_defers`, `lower_while`, both `for`s, `lower_statements`, `lower_block`, `lower_body`.
+- src/llvm_backend.cpp: `begin_procedure_debug_info` folds `of_local` scopes when optimising.
+- tests/debug, tests/unit/test_ir.cpp, tests/unit/test_llvm.cpp; the header of tests/runner.cpp; CONTRIBUTING.md's debugging paragraph; docs/rig-spec.md 6.12 and 10.7.
+
+About 230 lines added in src, most of them comments.
+
+## The task
+
+- [ ] **Test first, declarations** (tests/debug/declarations.rig with .cdb, .gdb, .lldb and a .expect each). `half` has `p := malloc(8); defer free(p); x := n / 2; if x == 0 { return -1; } y := x * 10; return y;`; `main` has a declaration of two names, `zero: int;`, a `while` with a local and another right after it. Expect: at `half`'s first line no local; at `y`'s own line `x` and `p`, no `y`; at the next line `y` with its value; at the `defer`'s line `x` and `p` at the first return, and `y` too at the second; in gdb a stop at the second `while` at each test. To ask for a name that must not be there: gdb `info locals ^y$` (`No matching locals.`), cdb `?? y` (`Couldn't resolve error at 'y'`), lldb `expression -- y` (`use of undeclared identifier 'y'`). On main it fails at the first of them.
+- [ ] **Test first, defer_places** (same files): a deferred block of four lines with `t := id(p);` and `u := t * 2;`, three returns, two of them in one block. gdb stops at each copy's lines, 15 and 16, three times; `u` isn't listed before its declaration, `t` is after its own. On main only the `u` part fails.
+- [ ] **Unit tests** (test_ir.cpp): `a_declaration_starts_a_scope_at_its_end` (now `a_declaration_that_hides_a_name_starts_a_scope`), `a_declaration_with_more_on_its_line_is_declared_before_it`, `declarations_scopes_nest_to_a_limit` (1005 locals, 1000 scopes), `deferred_code_is_in_the_scope_of_its_way_out`, `a_deferred_block_declares_its_first_local`, `a_while_a_jump_enters_goes_back_from_its_bodys_scope`; in test_llvm.cpp `llvm_optimised_locals_are_their_blocks`. About 35 tests that write scope numbers out get new ones; no instruction changes in any.
+- [ ] **Lowering:** the scope at the declaration's end; then the same-line rule; the deferred copies' two rules; the `while`; the bound. Run `bin/run-tests --only tests/debug` after each: without the later ones, declarations.gdb (the `while`) and defer_places.gdb fail.
+- [ ] **Backend:** the fold when optimising.
+- [ ] **Existing debugger expectations.** gdb and cdb list the innermost block first, so locals come last declared first: enums, generic_structs, implicit_context, loaded, modify, procedure_constant, procedure_values, resizable_array, shadowing, tagged_unions, unions and variables change order only (constants.lldb.expect too: lldb lists the outer block first, and the constants are in it). c_by_value.cdb.expect loses `t`, listed at its own declaration.
+  - aggregates: its scripts pass `&x`, `&y`, `&z` to calls before they're declared. `words();` moves to the end of `main`, and the calls after it.
+  - returned_variable: gdb and lldb `finish` instead of `up`, since `q` isn't declared until `make` returns.
+  - defer_return: the two hiding constants move before `y := 5;`, so it goes on pinning a block in pieces.
+- [ ] **Docs:** the text below, 6.12's sentence, CONTRIBUTING.md and the runner's header.
+- [ ] Both suites on Windows and Linux; macOS on CI, where the .lldb expectations run for the first time (they are written by reasoning, from the same DWARF blocks gdb reads).
+
+## The specification, 10.7
+
+**Lexical blocks**, in place of "and one inside its block for each declaration of a local or a constant that hides a name ... below)":
+
+> and one inside its block for each declaration of a local, of one name or several, from the declaration's end to the end of the block, as rustc starts one at every `let` (**Variables** below), and for each of a constant that hides a name a debugger shows (a global, a parameter, a local, a constant, a procedure), but one after code that can't go on in its block, as after a `return`, `break` or `continue`, or after a block or an `if` that always ends in one (**Constants** below).
+
+and in place of "is a block of its own, at the deferred statement, inside the block where the `defer` was reached ... (below)":
+
+> is a block of its own, at the deferred statement, so what each copy declares is a variable of its own. It is inside the block of the way out it runs at, so a debugger shows there the locals it shows at the way out, but outside a block that hides a name the deferred code sees, so a name a debugger shows inside the copy is the one the deferred code reads; on Windows a block it is outside of can lose its variables (below).
+
+**Variables**, in place of "A local is in the lexical block that declares it ... the outer one again.":
+
+> A local is in the lexical block its declaration starts, since a debugger shows a block's variables over the whole block, but a local is visible only from its declaration's end (section 4.7), and before it its memory holds whatever was there: so stopped before `y := x * 2;`, or at it, a debugger doesn't list `y`, and after it does, with its value (zero, for a declaration without one; for `---`, whatever the memory holds, from the statement after it on, as it has no code of its own). All of the declaration's code, its initializer and the store, is in the block around: so at `g := g + 1;` a debugger shows the variable `g` it hides, after it the new one, and on leaving its block the outer one again. A debugger lists the innermost block's variables first, so the last declared first. A few locals are shown from earlier on. One with more code after it on its line, a debugger's smallest step, is shown from the line's start, or from the start of the block that starts on the line (`case 1; x := 10; print(x);`), unless it hides a name: a line in two blocks would be in two pieces to cdb, which would refuse a breakpoint on it. In a copy of deferred code, the first local a block declares is shown from the block's start, unless it hides a name, so that gdb stops at the block's lines in each copy (below). At most 1000 blocks that declarations start are inside one another: what a block declares after them is shown from the last one's declaration on, so the compiler's work stays bounded. Where a `while` line's code is the jump back from the end of the body, the body's locals are shown there too, as they were. And a loop's `it` and `it_index` are in the loop's block, a switch's `it` in its case's. An optimised program's locals (`rig build --optimize`) are in the block of the source that declares them, but one that hides a name: there a debugger knows where a local has a value from what the optimiser records of each, and shows it as `<optimized out>` or `<value unavailable>` elsewhere, and LLVM keeps no such record outside the local's own block.
+
+**Constants**, in place of the two sentences from "A body's constant that hides nothing":
+
+> A body's constant that hides nothing is in the lexical block of the source that declares it, not in one a declaration started inside it: it has its value from the start and needs no code where it is declared, and a debugger shows it wherever its block has code. One that hides a name a debugger shows is in the block its declaration starts, as a local is,
+
+**A line of deferred code**, in place of "so the copies of a deferred line are one place ... inside it.":
+
+> so the copies whose ways out are in one such block, as two `return`s with no local declared between them are, are one place, the first of them in the code, where a breakpoint stops only when that copy runs, unless the line is in a block of the deferred code that declares a variable itself. With two such `return`s, both statements of `defer { t := f(); g(t); }` have a place per copy, but the `if` line of `defer if c { t := f(); g(t); }` one, since `t` is in a block inside it.
+
+**A `return`, `break` or `continue`**, in place of the paragraph's first sentence; its example declares `LIMIT` and `LABEL` before `y := 5;`, and its last sentence becomes the second below:
+
+> A copy of a deferred statement is inside the blocks its `return`, `break` or `continue` leaves, so their code is in one piece, but for a block that hides a name the deferred code sees, a local's, a constant's, or a loop's inside another loop, whose `it` it hides: a copy at a way out of it is outside it and every block inside it, among their code, so each of them that declares a variable has its code in pieces.
+
+> With no constant in the block, `y` is shown only from its declaration on, and in the copy its `return` runs too, on both systems. A procedure's `defer free(p);` with a `return` in a loop inside a loop does it to the inner loop's iterators.
+
+6.12's sentence ends: "and in gdb stops at one of the copies whose ways out are in one block, unless the line is in a block of the deferred code that declares a variable itself (section 10.7)."
+
+## Release note
+
+**A debugger shows a local from its declaration on** (#133). Before it, gdb, cdb, lldb, Visual Studio and VS Code listed it with whatever its memory held. They now list the last declared first. On Windows a local is also shown, and its neighbours no longer as `<value unavailable>`, when a `return` leaves its block through a `defer`.
+
+## Settled
+
+1. **The first local of a deferred block** is listed from the block's `{`, and gdb's breakpoints stop at every copy, as on main. The recommendation was taken; the maintainer can still choose the other in the PR, which is one line less in `start_scope`.
