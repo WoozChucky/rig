@@ -7014,9 +7014,11 @@ static Ast_Const *follow_alias(Checker *c, Ast_Const *k, Ast_Const **alias) {
 // first (spec 4.8), so only that one's notes go. Each instance of a generic
 // procedure clones its local constants at the same places, so a message
 // said in an instance (Diagnostic.context) is X's own only when said in the
-// note's: another instance's X is another constant. One said in none, a
-// top-level constant's (resolve_global enters no instance) or the generic's
-// own (check_generic_names), may be. Whether X has a mistake of its own is
+// note's: another instance's X is another constant (but that two imports
+// have a name, said in one instance alone, is a mistake in each that looked
+// it up: holds_own_mistake). One said in none, a top-level constant's
+// (resolve_global enters no instance) or the generic's own
+// (check_generic_names), may be. Whether X has a mistake of its own is
 // worked out once for each instance its notes are said in
 // (holds_own_mistake), not for each note, and the notes are withdrawn
 // together, in one pass (diag_withdraw); nothing sorts the messages before:

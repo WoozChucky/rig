@@ -107,8 +107,9 @@ struct Branch_Names {
 };
 
 // A use whose name two imports have (Checker.ambiguous), looked up again in
-// an instance of the generic it's in: said once, in the first instance that
-// looked it up, it's this one's mistake too.
+// an instance of the generic it's in: said once, by the generic's own check
+// or, a built-in type's name, which that check never looks up, in the first
+// instance that did, it's this one's mistake too.
 struct Ambiguous_Again {
     Position at;
     String instance;  // the instance's chain, as Diagnostic.context
