@@ -6478,6 +6478,103 @@ TEST(deferred_code_is_in_the_scope_of_its_way_out) {
     arena_free(&a);
 }
 
+// The IR of f in `source`, its debug information too.
+static String debug_f(Arena *a, const char *source) { return proc_ir(ir_print_debug(a, lower_source(a, source)), "f"); }
+
+TEST(deferred_code_is_outside_the_scopes_of_a_loop_a_case_and_a_push) {
+    // The names a block declares by itself hide one the same way: a tagged
+    // union's case's it, a loop's it_index, its iterator having another
+    // name, or its iterator, and a push_context's context, always.
+    Arena a = arena_make();
+    String f = debug_f(&a,
+                       "putchar :: (c: s32) -> s32 #foreign libc;\n"      // 1
+                       "S :: union #tagged { a: int; b: int; }\n"          // 2
+                       "f :: (s: S) {\n"                                  // 3
+                       "    for 1..2 {\n"                                 // 4
+                       "        defer putchar(cast(s32) it);\n"           // 5
+                       "        if s == {\n"
+                       "        case .a; return;\n"                             // 7
+                       "        case .b;\n"
+                       "        }\n"
+                       "        for k: 1..2 { return; }\n"                // 10
+                       "    }\n"
+                       "}\n"
+                       "main :: () {}\n");
+    CHECK(contains(f, "  ; scope 1 in 0 at 4:5\n"
+                      "  ; scope 2 in 1 at 7:9\n"
+                      "  ; scope 3 in 1 at 5:15\n"
+                      "  ; scope 4 in 1 at 8:9\n"
+                      "  ; scope 5 in 1 at 10:9\n"
+                      "  ; scope 6 in 1 at 5:15\n"));
+    // The iterator hides one by itself too.
+    f = debug_f(&a, "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                    "f :: (k: int) {\n"
+                    "    defer putchar(cast(s32) k);\n"
+                    "    for k: 1..2 { return; }\n"
+                    "}\n"
+                    "main :: () {}\n");
+    CHECK(contains(f, "  ; scope 1 in 0 at 4:5\n"
+                      "  ; scope 2 in 0 at 3:11\n"));
+    String g = proc_ir(ir_print_debug(&a, lower_with_preload(&a,
+                                                             "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                                                             "g :: () {\n"
+                                                             "    defer putchar(1);\n"                  // 3
+                                                             "    push_context context { return; }\n"   // 4
+                                                             "}\n"
+                                                             "main :: () { g(); }\n")),
+                       "g");
+    CHECK(contains(g, "  ; scope 1 in 0 at 4:26\n"
+                      "  ; scope 2 in 0 at 3:11\n"));
+    arena_free(&a);
+}
+
+TEST(a_name_that_hides_one_past_the_limit_keeps_deferred_code_outside) {
+    // Past the limit of declarations' scopes (declarations_scopes_nest_to_a_limit)
+    // a local that hides a name is in the last one: a copy of deferred code
+    // is outside that.
+    Arena a = arena_make();
+    const char *source = joined(&a, "g := 0;\nf :: () {\ndefer { g = 1; }\n",
+                                chain_of(&a, "x%lld := %lld;\n", 0, 999, 0),
+                                "g := 2;\nif g == 2 { return; }\n}\nmain :: () {}\n");
+    String f = debug_f(&a, source);
+    CHECK(contains(f, " in 1000 at 1004:1\n"));
+    CHECK(contains(f, "  ; scope 1002 in 999 at 3:7\n"));
+    arena_free(&a);
+}
+
+TEST(only_deferred_code_keeps_a_blocks_first_local_in_its_scope) {
+    // The rule of a_deferred_block_declares_its_first_local: a local that
+    // hides a name starts a scope there too (x), its initializer reading the
+    // other; and after a deferred copy, one nested in another or not, the
+    // code around goes on by its own rule (t still first in its copy; b in a
+    // scope of its own).
+    Arena a = arena_make();
+    String f = debug_f(&a,
+                       "g := 0;\n"                             // 1
+                       "f :: (x: int) {\n"                     // 2
+                       "    defer {\n"                         // 3
+                       "        { defer g = 1; }\n"            // 4
+                       "        t := g;\n"                     // 5
+                       "        { x := x + t; g = x; }\n"      // 6
+                       "    }\n"
+                       "    { defer g = 2; }\n"                // 8
+                       "    b := x;\n"                         // 9
+                       "}\n"
+                       "main :: () {}\n");
+    CHECK(contains(f, "  ; scope 1 in 0 at 8:5\n"
+                      "  ; scope 2 in 1 at 8:13\n"
+                      "  ; scope 3 in 0 at 9:5\n"
+                      "  ; scope 4 in 3 at 3:11\n"
+                      "  ; scope 5 in 4 at 4:9\n"
+                      "  ; scope 6 in 5 at 4:17\n"
+                      "  ; scope 7 in 4 at 6:9\n"
+                      "  ; scope 8 in 7 at 6:11\n"));
+    CHECK(contains(f, " in 3 at 9:5\n"));
+    CHECK(contains(f, " in 4 at 5:9\n"));
+    CHECK(contains(f, " in 8 at 6:11\n"));
+    arena_free(&a);
+}
+
 TEST(a_deferred_statement_that_is_not_a_block_is_a_block_for_defer) {
     // defer defer g();: the copy of the outer defer, at the body's one way
     // out, registers the inner one under its own mark, and runs it as it
