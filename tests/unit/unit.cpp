@@ -385,10 +385,11 @@ static int helper_mode(int argc, char **argv) {
         //             on stdout, exit 0 (test_os.cpp's os_run_for runs it
         //             too);
         //   signalled  (Linux) as rig lsp-check starts, exit 1 if that left
-        //             SIGUSR1 blocked, then, at once, every signal blocked,
-        //             as a #run's C may block them, and a SIGUSR1 and a
-        //             SIGTERM sent to itself: the second should end it, and
-        //             its group;
+        //             SIGUSR1 blocked or didn't ask for SIGTERM when the
+        //             server ends (macOS can't be asked), then, at once,
+        //             every signal blocked, as a #run's C may block them,
+        //             and a SIGUSR1 and a SIGTERM sent to itself: the second
+        //             should end it, and its group;
         //   index DIR [MS]  the index the test wrote for the program: MS
         //             milliseconds (none without it), then DIR/NAME.json
         //             on stdout and DIR/NAME.err, when there is one, on
@@ -540,6 +541,13 @@ static int helper_mode(int argc, char **argv) {
                 fprintf(stderr, "SIGUSR1 left blocked\n");
                 return 1;
             }
+#ifdef __linux__
+            int death = 0;
+            if (prctl(PR_GET_PDEATHSIG, &death) != 0 || death != SIGTERM) {
+                fprintf(stderr, "the death signal is %d, not SIGTERM\n", death);
+                return 1;
+            }
+#endif
             kill(getpid(), SIGUSR1);
             kill(getpid(), SIGTERM);
             for (;;) pause();

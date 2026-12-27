@@ -628,6 +628,9 @@ TEST(lsp_child_takes_only_the_death_signal) {
     // moment would take the SIGUSR1 there, and the child would die of it.
     // The child's own thread must have its mask back first, for a #run's
     // signals to reach it: it exits with 1 when SIGUSR1 is still blocked.
+    // So it does, on Linux, when the death signal wasn't asked for: the
+    // thread ends the check without it too (lsp_child_dies_with_the_server),
+    // but up to a second later.
     Arena a = arena_make();
     Array<String> argv = child_argv(&a, "signalled");
     Process_Result result = {};
