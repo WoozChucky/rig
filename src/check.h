@@ -952,8 +952,9 @@ Ast *pointer_declared_as_in_c(Ast *statement);
 // parentheses, which is a value, as (Vec2).{1} is no literal. A module's
 // name, J.Value or J.Box(int) (spec 2.14), is one when J's module's public
 // declaration is (check_named_decl, which makes it the name it is). Looks
-// only: nothing is checked or said (a global the lookup finds is worked
-// out, as any lookup of it does: check_lookup).
+// only: nothing is checked, and nothing said but the ambiguity of a name
+// two imports have, once, by the lookup (a global it finds is worked out,
+// as any lookup of it does: check_lookup).
 bool expr_names_type(Checker *c, Ast *e);
 
 // Whether e is written as a type may be where a value goes, whatever its
