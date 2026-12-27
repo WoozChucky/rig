@@ -1347,13 +1347,13 @@
 //   `#type T` are an Ast_Type_Value; a name and `*X` are a name and an
 //   address as written, which name a type when the name's lookup finds a
 //   struct, an enum, an instance's type parameter or a type alias (an
-//   Ast_Alias either), or nothing while the name is a built-in type's
-//   (check_expr.cpp's expr_names_type): a local `int := 5;` hides the type
-//   int there, `int == 5` comparing the local. A type in parentheses is
-//   none, as for a literal's type: `(int) == int` is "'int' is a type, not
-//   a value". Any type but void, which is no value's ("'void' is only a
-//   pointer's target, as in *void", at it) and Type, written nowhere
-//   (below); resolved for its Type * only (checker.cpp's
+//   Ast_Alias either), or nothing while the name is a built-in type's that
+//   no two imports have (check_expr.cpp's expr_names_type): a local
+//   `int := 5;` hides the type int there, `int == 5` comparing the local. A
+//   type in parentheses is none, as for a literal's type: `(int) == int` is
+//   "'int' is a type, not a value". Any type but void, which is no value's
+//   ("'void' is only a pointer's target, as in *void", at it) and Type,
+//   written nowhere (below); resolved for its Type * only (checker.cpp's
 //   resolve_type_value): a struct named there needs no layout, so
 //   `Node == Node` may be in Node's own array count.
 // - Type (type_type, TYPE_TYPE) is the type of types, a built-in type's
