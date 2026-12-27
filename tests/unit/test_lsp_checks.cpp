@@ -700,7 +700,54 @@ TEST(lsp_checks_untrusted) {
     programs_post(t.server, programs_configuration(&t.arena, "{\"runCompileTimeCode\":true,\"checkDelay\":20}"));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 2);
+    // Untrusted again: checked again, running none.
+    programs_post(t.server, programs_configuration(&t.arena, "{\"runCompileTimeCode\":false}"));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);
+    if (t.seen.count == 3) {
+        CHECK_STR(t.seen[2].index, string_cstr(&t.arena, checks_input(&t.arena, t.main, "program", false)));
+    }
     checks_end(&t);
+}
+
+TEST(lsp_checks_untrusted_stops_the_check) {
+    // runCompileTimeCode turns false while a check runs, as when an editor
+    // sends its settings only after initialized (issue #347): the check,
+    // which runs the program's #runs, is stopped, and one that runs none
+    // follows. With the check setting off, at once or since the check began,
+    // it's stopped all the same, and none follows.
+    struct Case {
+        const char *first;  // the settings sent before, or null
+        const char *then;
+        s64 checks;
+    };
+    const Case cases[] = {
+        {nullptr, "{\"runCompileTimeCode\":false}", 2},
+        {nullptr, "{\"runCompileTimeCode\":false,\"check\":\"off\"}", 1},
+        {"{\"check\":\"off\"}", "{\"runCompileTimeCode\":false}", 1},
+    };
+    for (const Case &c : cases) {
+        Checks_Test t;
+        checks_begin(&t, "lsp_checks_untrusted_stops_the_check", "sleep", "1000");
+        checks_initialize(&t, "");
+        checks_loop_start(&t);
+        checks_wait_for_log(&t, checks_line(&t, "program %s", t.main));
+        pause_for(400);
+        if (c.first) programs_post(t.server, programs_configuration(&t.arena, c.first));
+        programs_post(t.server, programs_configuration(&t.arena, c.then));
+        lsp_post(t.server, {LSP_EVENT_QUIT_WHEN_IDLE, {}, {}, nullptr});
+        CHECK(checks_loop_wait(&t, 10000));
+        CHECK_EQ(t.seen.count, c.checks);
+        if (t.seen.count == c.checks) {
+            CHECK_EQ(t.seen[0].outcome, CHECK_STOPPED);
+            CHECK(!t.seen[0].answered);
+        }
+        if (t.seen.count == 2) {
+            CHECK_EQ(t.seen[1].outcome, CHECK_ANSWERED);
+            CHECK_STR(t.seen[1].index, string_cstr(&t.arena, checks_input(&t.arena, t.main, "program", false)));
+        }
+        checks_end(&t);
+    }
 }
 
 TEST(lsp_checks_crash_costs_one_check) {

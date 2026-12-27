@@ -5438,11 +5438,14 @@ static void lsp_did_save(Lsp_Server *s, String method, const Json *params) {
 // synchronize.configurationSection). A change with no rig section changes
 // nothing. A new exclude setting has the folders scanned again; any other
 // change works the programs out again (the main setting's). When
-// runCompileTimeCode turns true (the editor trusts the workspace now), or
-// the check setting turns on, every program is checked now, each check's
-// end publishing again what it finds. When it turns off, the checks asked
-// for are dropped (a check that runs ends as it would), and every file's
-// diagnostics are cleared.
+// runCompileTimeCode changes (the editor trusts the workspace now, or
+// doesn't any more), or the check setting turns on, every program is checked
+// now, each check's end publishing again what it finds. When the check
+// setting turns off, the checks asked for are dropped (a check that runs ends
+// as it would), and every file's diagnostics are cleared. When
+// runCompileTimeCode turns false, the checks that run are stopped, whatever
+// the check setting: they run the compile-time code the editor says not to
+// (issue #347).
 static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     bool ran = s->settings.run_compile_time_code;
     bool checked = s->settings.check != LSP_CHECK_OFF;
@@ -5451,11 +5454,15 @@ static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     } else {
         lsp_update_programs(s);
     }
-    if (checked && s->settings.check == LSP_CHECK_OFF) {
-        checks_cancel_waiting(&s->checks);
-        lsp_clear_published(s);
+    if (ran && !s->settings.run_compile_time_code) {
+        // Asking for a program again stops its check.
+        for (s64 i = 0; i < s->runs.count; i++) checks_request(&s->checks, s->runs[i]->program, s->now, 1);
     }
-    if ((!ran && s->settings.run_compile_time_code) || (!checked && s->settings.check != LSP_CHECK_OFF)) {
+    if (s->settings.check == LSP_CHECK_OFF) {
+        checks_cancel_waiting(&s->checks);
+        if (checked) lsp_clear_published(s);
+    }
+    if (ran != s->settings.run_compile_time_code || (!checked && s->settings.check != LSP_CHECK_OFF)) {
         lsp_request_all(s);
     }
 }
