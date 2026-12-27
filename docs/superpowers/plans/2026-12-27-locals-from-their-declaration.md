@@ -49,7 +49,7 @@ The debug information grows by 4 to 6% in a .pdb and 9 to 10% in DWARF (bench 4.
 | Linux, `xN := N;` | 0.4 s | stack overflow in LLVM | 1.0 s |
 | Linux, `xN := f(N);` | 1.4 s | not measured | 2.5 s |
 
-5,000 locals cost 0.1 s more, 1,000 about 0.02 s. The bound counts hiding declarations too: on main 20,000 locals that each hide a global overflow the stack on Linux and take 6 s on Windows, and with it under 1 s on both.
+5,000 locals cost 0.1 s more, 1,000 about 0.02 s. With 4,000 locals, each followed by an `if` whose block declares another `y`, the build takes 0.5 s on Linux (main 0.2 s): `in_scope` goes on from where its last search ended, or it would take 27 s. The bound counts hiding declarations too: on main 20,000 locals that each hide a global overflow the stack on Linux and take 6 s on Windows, and with it under 1 s on both.
 
 Debuggers' limits stay. A block that hides a name, left through deferred code, is still in pieces on Windows (defer_return.rig pins it). LLVM writes the blocks inside such a one before the copy's, and cdb stops looking for a stop's blocks at the first that starts after it: so when a local whose block has no code but what follows the copy, one no code uses, is declared last, cdb lists no local of the deferred block in that copy. And the first local of a deferred block is listed from its `{`.
 
