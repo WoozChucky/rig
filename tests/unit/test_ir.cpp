@@ -6683,6 +6683,69 @@ TEST(a_name_that_hides_one_past_the_limit_keeps_deferred_code_outside) {
     arena_free(&a);
 }
 
+TEST(a_constant_naming_a_procedure_is_visible_in_its_block_only) {
+    // A body's constant naming a procedure is a name a debugger shows
+    // nothing by, from anywhere in its block (Lowering.unshown): a local
+    // that hides it, in the block, keeps a copy of deferred code outside its
+    // scope. After the block it hides nothing, and neither does it in the
+    // next procedure, as a using parameter's field doesn't.
+    Arena a = arena_make();
+    const char *lines = "putchar :: (c: s32) -> s32 #foreign libc;\n"
+                        "P :: struct { b: int; }\n"
+                        "e :: (using p: P) { d :: putchar; }\n"
+                        "f :: (n: int) {\n"
+                        "    defer putchar(1);\n"         // 5
+                        "    {\n"                         // 6
+                        "        B :: putchar;\n"
+                        "        %s\n"                    // 8
+                        "    }\n"
+                        "    %s\n"                        // 10
+                        "}\n"
+                        "main :: () { e(P.{1}); f(1); }\n";
+    String f = debug_f(&a, string_cstr(&a, string_printf(&a, lines, "{ B := n; if n == 1 { return; } }", "")));
+    CHECK(contains(f, "  ; scope 1 in 0 at 6:5\n"
+                      "  ; scope 2 in 1 at 8:9\n"
+                      "  ; scope 3 in 2 at 8:11\n"
+                      "  ; scope 4 in 3 at 8:29\n"
+                      "  ; scope 5 in 2 at 5:11\n"));
+    const char *names[] = {"B", "b", "d"};
+    for (s64 i = 0; i < 3; i++) {
+        const char *after = string_cstr(&a, string_printf(&a, "%s := n; if n == 1 { return; }", names[i]));
+        f = debug_f(&a, string_cstr(&a, string_printf(&a, lines, "", after)));
+        CHECK(contains(f, "  ; scope 1 in 0 at 6:5\n"
+                          "  ; scope 2 in 0 at 10:5\n"
+                          "  ; scope 3 in 2 at 10:23\n"
+                          "  ; scope 4 in 3 at 5:11\n"));
+    }
+    arena_free(&a);
+}
+
+TEST(a_using_field_of_its_own_type_is_looked_in_once) {
+    // The names a using parameter gives are looked for in its using fields
+    // too, each struct's once: a Node's next is a *Node, whose v it hides
+    // nothing new by. A local named v keeps a copy of deferred code outside
+    // its scope.
+    Arena a = arena_make();
+    String f = debug_f(&a,
+                       "g := 0;\n"
+                       "Node :: struct { v: int; using next: *Node; }\n"
+                       "f :: (using node: *Node, n: int) {\n"
+                       "    defer g = 1;\n"              // 4
+                       "    if n == 1 {\n"               // 5
+                       "        v := n;\n"               // 6
+                       "        g = v;\n"
+                       "    }\n"
+                       "    v := 2;\n"                   // 9
+                       "    g = v;\n"
+                       "}\n"
+                       "main :: () {}\n");
+    CHECK(contains(f, "  ; scope 1 in 0 at 5:15\n"
+                      "  ; scope 2 in 1 at 6:9\n"
+                      "  ; scope 3 in 0 at 9:5\n"
+                      "  ; scope 4 in 0 at 4:11\n"));
+    arena_free(&a);
+}
+
 TEST(a_deferred_statement_that_is_not_a_block_is_a_block_for_defer) {
     // defer defer g();: the copy of the outer defer, at the body's one way
     // out, registers the inner one under its own mark, and runs it as it
