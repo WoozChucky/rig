@@ -26,4 +26,4 @@ With the change, none in 3526 kills: 1182 and 1221 of these two, and 1123 of `os
 
 - [x] **Test first:** `child_starts_tied_to_its_runner` (tests/unit/test_lsp_os.cpp) kills the owner as soon as its child is there, 8 times for each of the three. Without the change it fails in 5 runs of 6.
 - [x] `create_child` and its three callers.
-- [ ] Both suites, on Windows and Linux.
+- [x] Both suites, on Windows and Linux.

@@ -965,9 +965,8 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     // With a timeout the program goes into a job, so TerminateJobObject ends
     // it and whatever it started (a child it gave its stdout to would keep
     // the pipe open). It's made in the job (create_child), so nothing it
-    // starts escapes. If it can't be (the job this process is in may refuse
-    // one within it), it's made outside, and the timeout still ends the
-    // program itself.
+    // starts escapes. If it can't be, it's made outside, and the timeout
+    // still ends the program itself.
     // Only tests give a timeout, and their programs may crash on purpose:
     // the job's JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION ends a process
     // in it that crashes at once, as SEM_NOGPFAULTERRORBOX in its error mode

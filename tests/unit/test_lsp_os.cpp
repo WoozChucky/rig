@@ -661,9 +661,18 @@ TEST(timed_child_dies_with_its_runner) {
     check_child_dies_with_its_runner("timed_child_dies_with_its_runner", "timed");
 }
 
-// The process `parent` started, once there is one, within 10 seconds; else
-// 0. Its console's conhost.exe, which Windows starts for it, isn't one.
-static DWORD first_child_of(DWORD parent) {
+// When `process` was made; 0 when that can't be told.
+static u64 time_made(HANDLE process) {
+    FILETIME made = {}, ended, kernel, user;
+    if (!process || !GetProcessTimes(process, &made, &ended, &kernel, &user)) return 0;
+    return (u64)made.dwHighDateTime << 32 | made.dwLowDateTime;
+}
+
+// The process `runner` started, once there is one, within 10 seconds; else
+// 0. Its console's conhost.exe, which Windows starts for it, isn't one. Nor
+// is a process older than it: that one's parent has gone, and Windows gave
+// its pid to `runner`.
+static DWORD first_child_of(PROCESS_INFORMATION runner) {
     // Looked for without a pause: Sleep(1) may take 15 ms, and the moment
     // the test is after is shorter.
     s64 start = lsp_milliseconds();
@@ -673,9 +682,12 @@ static DWORD first_child_of(DWORD parent) {
         entry.dwSize = sizeof entry;
         DWORD child = 0;
         for (BOOL more = Process32FirstW(all, &entry); more && !child; more = Process32NextW(all, &entry)) {
-            if (entry.th32ParentProcessID == parent && _wcsicmp(entry.szExeFile, L"conhost.exe") != 0) {
-                child = entry.th32ProcessID;
+            if (entry.th32ParentProcessID != runner.dwProcessId || _wcsicmp(entry.szExeFile, L"conhost.exe") == 0) {
+                continue;
             }
+            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+            if (process && time_made(process) >= time_made(runner.hProcess)) child = entry.th32ProcessID;
+            if (process) CloseHandle(process);
         }
         CloseHandle(all);
         if (child) return child;
@@ -684,8 +696,8 @@ static DWORD first_child_of(DWORD parent) {
 }
 
 TEST(child_starts_tied_to_its_runner) {
-    // The runner killed as soon as its child is there, before the child has
-    // run at all: it must end all the same (issue #348). A child put in its
+    // The runner killed as soon as its child is there, which may not have
+    // run at all yet: it must end all the same (issue #348). A child put in its
     // job only once made was in none for a moment, suspended, and stayed so
     // for good. Each way of running one, a few times, as the moment is
     // short.
@@ -705,7 +717,7 @@ TEST(child_starts_tied_to_its_runner) {
                                           nullptr, &startup, &runner);
             CHECK(started);
             if (!started) break;
-            DWORD child = first_child_of(runner.dwProcessId);
+            DWORD child = first_child_of(runner);
             TerminateProcess(runner.hProcess, 1);
             WaitForSingleObject(runner.hProcess, INFINITE);
             CloseHandle(runner.hThread);
