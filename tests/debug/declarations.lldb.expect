@@ -89,6 +89,10 @@ while i < 4 {
 declarations`main at declarations.rig:42
 -> 42
 while i < 4 {
+(long) i = 2
+declarations`main at declarations.rig:42
+-> 42
+while i < 4 {
 (long) i = 3
 declarations`main at declarations.rig:42
 -> 42

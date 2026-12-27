@@ -3,6 +3,8 @@ run
 frame variable --no-args
 continue
 frame variable --no-args
+continue
+frame variable --no-args
 expression -- x
 continue
 frame variable --no-args

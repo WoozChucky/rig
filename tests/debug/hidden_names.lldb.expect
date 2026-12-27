@@ -7,6 +7,11 @@ hidden_names`grow(context=0x
 n=11) at hidden_names.rig:20
 -> 20
 while x < 13 {
+(long) x = 11
+hidden_names`grow(context=0x
+n=11) at hidden_names.rig:20
+-> 20
+while x < 13 {
 (long) x = 12
 = 12
 hidden_names`grow(context=0x
