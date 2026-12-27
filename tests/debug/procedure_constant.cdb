@@ -1,9 +1,9 @@
 l+t
 l+s
 l+l
-bp `procedure_constant.rig:13`
-bp `procedure_constant.rig:15`
-bp `procedure_constant.rig:18`
+bp /1 `procedure_constant.rig:13`
+bp /1 `procedure_constant.rig:15`
+bp /1 `procedure_constant.rig:18`
 g
 ?? OP
 g

@@ -1,11 +1,15 @@
 l+t
 l+s
 l+l
-bp break_at_allocation!Basic::memory_debugger_break
+bp /1 break_at_allocation!Basic::memory_debugger_break
 g
 k
+p
+bp /1 break_at_allocation!Basic::memory_debugger_break
 g
 k
+p
+bp /1 break_at_allocation!Basic::memory_debugger_break
 g
 k
 q

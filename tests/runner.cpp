@@ -940,6 +940,13 @@
 // Every .cdb script starts with `l+t` (step by source line), `l+s`
 // and `l+l` (show the source line at each stop), and ends with `q`; it
 // never uses `.lines`, which with -lines turns the line information off.
+// Its breakpoints are gone once hit, `bp /1` and `bm /1`, which the runner
+// checks (lasting_breakpoint). To go on from a breakpoint that stays, cdb
+// steps over its instruction first, and when Windows starts a thread in the
+// program just then (one of its thread pool's, late on a busy machine), cdb
+// stops at the breakpoint again, not having moved, and each command after it
+// is one stop behind (issue #421). A script that stops at a place twice
+// leaves it with `p`, then sets the breakpoint again.
 // cdb's `k` names a caller's line by its return address, the code after
 // the call, where gdb names the call's own line: after a call whose result
 // isn't used, or goes straight into the variable its line declares (issue
@@ -18464,6 +18471,24 @@ static String read_debugger_expectations(Arena *a, String path, String *expected
     return {};
 }
 
+// The number of the first line of `script`, cdb's commands, that sets a
+// breakpoint that stays once hit, counting from 1; 0 when there's none. The
+// header says why there mustn't be one (issue #421).
+static s64 lasting_breakpoint(String script) {
+    s64 line = 1;
+    for (s64 i = 0; i < script.count; line++) {
+        s64 end = i;
+        while (end < script.count && script.data[end] != '\n') end++;
+        String command = string_slice(script, i, end - i);
+        if ((starts_with(command, "bp ") || starts_with(command, "bm ")) && !starts_with(command, "bp /1 ") &&
+            !starts_with(command, "bm /1 ")) {
+            return line;
+        }
+        i = end + 1;
+    }
+    return 0;
+}
+
 // `program`, already built, run under the host's debugger with the
 // commands of `script` (debugger_command, which says how each is given),
 // what the debugger prints, its stdout and stderr in one stream, held to
@@ -18474,6 +18499,14 @@ static String read_debugger_expectations(Arena *a, String path, String *expected
 static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
                                  bool *skipped) {
     *skipped = false;
+    if (HOST_IS_WINDOWS) {
+        String commands = {};
+        if (!os_read_file(a, script, &commands)) return string_printf(a, "no " STR_FMT, STR_ARG(script));
+        if (s64 line = lasting_breakpoint(commands)) {
+            return string_printf(a, STR_FMT ":%lld sets a breakpoint that stays, where cdb can stop twice: use /1",
+                                 STR_ARG(script), (long long)line);
+        }
+    }
     String unavailable = debugger_unavailable();
     if (unavailable.count) {
         *skipped = !debugger_required();

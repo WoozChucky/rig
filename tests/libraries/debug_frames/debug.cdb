@@ -1,7 +1,7 @@
 l+t
 l+s
 l+l
-bp `greet.c:11`
+bp /1 `greet.c:11`
 g
 k
 dv
