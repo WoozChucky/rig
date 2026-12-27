@@ -4,7 +4,7 @@ title: Editors
 
 # Using rig lsp from other editors
 
-VS Code has [the extension](/install#vs-code-extension), which starts `rig lsp`, Rig's language server, itself. Any other editor that speaks the Language Server Protocol can run `rig lsp` too, and this page says how for Neovim, Helix and Sublime Text. `rig lsp` is in the releases after 0.6.0; until one is out, [build Rig from source](/install#build-from-source) for it.
+VS Code has [the extension](/install#vs-code-extension), which starts `rig lsp`, Rig's language server, itself. Any other editor that speaks the Language Server Protocol can run `rig lsp` too, and this page says how for Neovim, Helix and Sublime Text. `rig lsp` needs Rig 0.6.1 or later ([install it](/install)).
 
 The setups for Neovim and Helix below are the ones that were checked: Neovim 0.13.0 on Windows and Linux, Neovim 0.11.7 on Linux, and Helix 25.07.1 on Linux, whose files Helix 25.07.1 on Windows reads too (`hx --health rig` finds the server with them). Sublime Text's hasn't been checked yet.
 
