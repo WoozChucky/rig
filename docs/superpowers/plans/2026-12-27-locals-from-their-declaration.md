@@ -6,21 +6,20 @@
 
 A debugger shows a lexical block's variables over the whole block, and today only a local that hides a name starts a block. So at `p := malloc(64);`, a procedure's first line, cdb lists `p`, `x`, `y` and `z`, each with what the stack happened to hold (`y = 0n2291490170848`).
 
-A prototype of the design below was measured against e1ef15ca: the 320 programs of tests/run and tests/debug, with a breakpoint on every line, and 117 made at random of nested blocks, loops, defers, hiding names and ways out.
+The design below was measured against e1ef15ca: the programs of tests/run and tests/debug, with a breakpoint on every line, and programs made at random, of nested blocks, loops, defers, hiding names and ways out: 117 (counted in the table) and 306 more, with `continue`s, constants in loops and several statements on a `while` line.
 
 | | Windows (cdb) | Linux (gdb) |
 |---|---|---|
 | `.text` that differs, debug and `--optimize` | 0 | 0 |
-| Local listed at a stop, over all stops, that main lists and the prototype doesn't | 66,640 | 98,945 |
+| Local listed at a stop, over all stops, that main lists and this doesn't | 67,554 | 101,479 |
 | Of those, in scope at the stop | 0 | 0 |
-| Local listed at its own declaration's line or before it, deferred lines apart: main, prototype | not counted | 74,696, 147 |
-| Stops, repository's programs: main, prototype | 9,069, 9,069 | 11,367, 11,372 (deferred lines' copies) |
+| Local listed at its own declaration's line or before it, deferred lines apart: main, now | not counted | 74,451, 150 |
+| Stops, repository's programs: main, now | 9,114, 9,115 | 11,447, 11,454 |
 | Lines newly refused, or with fewer places | 0 | 0 |
-| Lines main refuses and the prototype takes (random programs) | 250 | |
 
-The 147 are the exceptions below: 144 on lines that hold more than the declaration, and 3 at a `while` line on the way back from its body. Deferred lines are left out because a local declared after the `defer` is rightly listed there, at a way out past it.
+The 150 are all on lines that hold more than the declaration, the exception below. Deferred lines are left out because a local declared after the `defer` is rightly listed there, at a way out past it. In the 306, cdb newly refuses 13 lines, each with a local that hides a shown name and more code after it ("A line is never in two scopes" below), and takes many more that main refuses. Counting every stop in gdb, over all the programs, there are 280,375 on main and 283,711 now: none is missing, and the new ones are at `while` lines (issue #467's) and deferred lines. Optimised, the stops and the values shown are main's.
 
-The debug information grows by 4 to 6% in a .pdb and 9 to 10% in DWARF (bench 4.6% and 9.5%, Basic's tests 4.3% and 9.6%, rig-json's 5.5% and 9.8%), and by nothing with `--optimize`; compile time by about 2%, which is within the noise.
+The debug information grows by 3% (tests) and 4.6% (bench) in a .pdb, and by 11.5% and 12.1% in DWARF, of which 2.6 points are the blocks `mark_scopes` keeps; with `--optimize` by nothing. Compile time grows by about 1%, which is within the noise.
 
 ## Decisions
 
@@ -51,7 +50,7 @@ The debug information grows by 4 to 6% in a .pdb and 9 to 10% in DWARF (bench 4.
 
 5,000 locals cost 0.1 s more, 1,000 about 0.02 s. With 4,000 locals, each followed by an `if` whose block declares another `y`, the build takes 0.5 s on Linux (main 0.2 s): `in_scope` goes on from where its last search ended, or it would take 27 s. It never has to start again from the current scope: names are searched last to first, so while none is visible the scopes only go outwards. Starting again made 4,000 blocks that each declare `y`, 990 locals and 4,000 more blocks take 36 s; it takes 0.6 s (main 0.3 s). The bound counts hiding declarations too: on main 20,000 locals that each hide a global overflow the stack on Linux and take 6 s on Windows, and with it under 1 s on both.
 
-Debuggers' limits stay. A block that hides a name, left through deferred code, is still in pieces on Windows (defer_return.rig pins it). LLVM writes the blocks inside such a one before the copy's, and cdb stops looking for a stop's blocks at the first that starts after it: so when a local whose block has no code but what follows the copy, one no code uses, is declared last, cdb lists no local of the deferred block in that copy.
+Debuggers' limits stay. A block that hides a name, left through deferred code, is still in pieces on Windows (defer_return.rig pins it). LLVM writes the blocks inside such a one before the copy's, and cdb stops looking for a stop's blocks at the first that starts after it: so when a local whose block has no code but what follows the copy, one no code uses, is declared last, cdb lists no local of the deferred block in that copy (one of the 306 programs above). And where a local in pieces hides another, cdb lists both in the block around it, as on main, but the `<value unavailable>` one can now come first: the innermost block's are.
 
 ## Files
 
