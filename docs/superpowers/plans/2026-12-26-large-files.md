@@ -76,7 +76,7 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
 - **An instance is added to its tree after it's made.** Making it may make another of the same generic. A binding that later loses its type (`made_again_bindings`) makes its instance match nothing, as on main: `same_bindings` still compares at each step.
 - **`users` compares with the last one only.** A repeated user changes nothing `mark_test_only` works out.
 - **Operators are listed by their operands' types, then compared as before.** Two declared twice have the same operand types, in some order, so the key is the sum of a hash of each type's address. `declared_twice` still decides each pair; the key only leaves out pairs it would refuse. Each list is in declaration order, so the first of several duplicates is the one named.
-- **Only once the types are known.** Which signatures are checked first (`needed`) is decided from the operands' names, and looking one up may say a mistake, so the order and the number of those lookups show. Before every declaration is checked (`resolve` is `RESOLVE_DONE`; `params_checked` is never set for a generic), which only a use in a global's or a constant's value, or a `#run`, meets, every pair is compared as on main. After it that pass has nothing to decide, and is left out.
+- **Only once the types are known.** Which signatures are checked first (`needed`) is decided from the operands' names, and looking one up may say a mistake, so the order and the number of those lookups show. Before every declaration is checked (`resolve` is `RESOLVE_DONE`; `params_checked` is never set for a generic), which only a use in a global's or a constant's value, or a `#run`, meets, every pair is compared as on main, both to decide `needed` and after: checking the needed parameters may find a struct in a circle, which then has no type, and main compares its operators by name again, looking up more. After it the first pass has nothing to decide, and is left out.
 - **Generic operators are one list,** compared as written, as on main. A key for them would have to read their text exactly as `written_alike` does.
 - **An operator's symbol is looked up in a table** of those given, by scope. Only `operator_symbol` gives such symbols, once each.
 - **`never_closed` still leaves `reported_at` quadratic** (Limits), which shows from some 20,000 bodies on.
@@ -85,7 +85,7 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
 ## Limits
 
 - **Each use of an operator still goes through every declaration of its token.** n operators each used once take 0.06 s for 1,000, 0.23 for 2,000 and 0.97 for 4,000 (main: 0.23, 0.89 and 3.8), nearly all of it in `might_serve`; 20,000 uses of 300 operators take 0.6 s on both, and 5,000 uses of 30 about 0.04. A quicker way must keep `might_serve` as wide as it is: a first prototype asked a checked parameter's own type there, and a generated program with a broken operand type got a second error, `'+' needs numbers, not 'A'`, that main doesn't give. For the same reason main is quiet about `x + x`, of two `A`s, beside `operator + :: (a: A, b: C)` with `C :: struct { c: C; }`.
-- **Operators used in a global's or a constant's value, or a `#run`, before their signatures are checked,** are compared pair by pair as on main: 0.06 s for 1,000 and 0.22 for 2,000 (main: 0.16 and 0.64), no time to see for 300.
+- **Operators used in a global's or a constant's value, or a `#run`, before their signatures are checked,** are compared pair by pair as on main, and take as long: 0.16 s for 1,000 and 0.63 for 2,000, and 0.015 for 300.
 - **Generic operators** are compared with each other as on main: 0.13 s for 500, 0.48 for 1,000 and 1.8 for 2,000 (main: 0.22, 0.64 and 2.6). A program has a few.
 - **Thousands of duplicates of one operator** stay quadratic (2,000 take 0.55 s, and 6.0 on main): each is compared with all, which only a mistake makes.
 - **Left out, with what each costs:**
@@ -102,7 +102,7 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
 ## Review Focus
 
 - `bindings_link`'s hash reads all that `same_bindings` compares and nothing more: a type by its address, a string by its bytes, any other constant by its value.
-- `list_same_operands`' key is the same for every pair `declared_twice` accepts: the same types in either order, and any two generic ones.
+- `list_same_operands`' key is the same for every pair `declared_twice` accepts: the same types in either order, and any two generic ones. Until every signature is checked it's the same for all.
 - `needed`, in `check_operator_duplicates`, is what main has, so the same parameters are checked in the same order, and the pass left out when all are checked would have changed nothing.
 - `Type`'s initialisers are positional: each has `{}` where `next_array` and `next_proc` are.
 - `never_closed` puts `p->next` back.
@@ -127,7 +127,7 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
 
 **Files:** src/ast.h, src/check_generic.cpp; tests/unit/test_checker.cpp.
 
-- [ ] **Step 1: the tests.** `an_instance_made_while_making_another_is_found_again`, where an enum's values make two of `f`'s, one for the same bindings, while another is being made, and `main` then finds them. `instances_are_found_again_among_many`, before it: `f :: (x: $T, $N: int, $S: string)`, a generic struct `Ring(T, N)` and `g :: (r: Ring($T, $N))`, each used with 100 sets of bindings, twice: 100 instances each, in the order of the first uses, the 1st, 2nd and 100th with their names and symbols; and two more of `f`, on `*[]int` and `[]*int`, whose symbols clash: the later ends in `$102`. In `a_numbered_symbol_is_checked_again`, the two instances made by hand are added to the tree: `*symbol_link(&generic, made->symbol) = made;`. In tests/unit/test_names.cpp, `a_shadow_finds_the_instances_made`, before `scopes_are_kept`: in a generic never called, the editor's shadow finds the instances of `f` and of `Box` that `main` made.
+- [ ] **Step 1: the tests.** `an_instance_made_while_making_another_is_found_again`, where an enum's values make two of `f`'s, one for the same bindings, while another is being made, and `main` then finds them. `instances_are_found_again_among_many`, before it: `f :: (x: $T, $N: int, $S: string)`, a generic struct `Ring(T, N)` and `g :: (r: Ring($T, $N))`, each used with 100 sets of bindings, twice: 100 instances each, in the order of the first uses, the 1st, 2nd and 100th with their names and symbols; and two more of `f`, on `*[]int` and `[]*int`, whose symbols clash: the later ends in `$102`. `instances_are_found_past_one_whose_binding_lost_its_type`, before `instances_are_one_per_set_of_types`: the first of `f`'s instances is made for a `*Loop` that then loses its type, and those made after it are found again. In `a_numbered_symbol_is_checked_again`, the two instances made by hand are added to the tree: `*symbol_link(&generic, made->symbol) = made;`. In tests/unit/test_names.cpp, `a_shadow_finds_the_instances_made`, before `scopes_are_kept`: in a generic never called, the editor's shadow finds the instances of `f` and of `Box` that `main` made.
 - [ ] **Step 2: the code.** `Ast_Proc` gets `by_bindings` and `by_symbol`, `Ast_Struct` `by_bindings`, and `Ast_Instance` `next_by_bindings[2]` and `next_by_symbol[2]`. `bindings_link(root, bindings)` replaces `find_instance`: it returns the link that holds the instance, or the empty one. `add_by_bindings`, called by `make_instance` and `make_struct_instance` once the instance is in `instances`, looks for it again. `symbol_link` serves `instance_symbol`. An operator's instance gets another symbol after it's added and is found by neither, which is right: no instance has its first one any more, so another may be given it, as on main, and none is first given one like its new one.
 - [ ] **Step 3: `users`,** in `check_instance`: add the user unless it's the last one. The comment in src/ast.h says "once for calls in a row".
 - [ ] **Step 4:** `bin/unit-tests instance` and `bin/unit-tests build_` pass. **Commit.**
@@ -136,7 +136,7 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
 
 **Files:** src/check.h, src/checker.cpp; tests/unit/test_checker.cpp.
 
-- [ ] **Step 1: the tests,** both before `operator_names_a_two_argument_instance`. Both pass on main: they guard what the lists must find.
+- [ ] **Step 1: the tests,** the first two before `operator_names_a_two_argument_instance`. All pass on main: they guard what the lists must find.
 
   `operators_declared_twice_among_many`: an operator `+` on each of 40 structs S0 to S39, then these, with `A :: S3;`, once with `G := 1;` as the first line and once with `G := S7.{1} + S7.{2};`, which compares them before their signatures are checked:
 
@@ -157,9 +157,11 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
 
   At the end of the first test, `g :: (x: [#run f(1)]int) { }`, whose `f` uses `-`, between `(a: A, b: A)` and two of `(a: B, b: B)`: the second of those `is already declared at` the first, as some are checked by then and not all.
 
-- [ ] **Step 2: the lists.** `struct Same_Operands { first, last, next }` and `list_same_operands(declared, &lists)`, which gives each declaration the index of its list's first and of the next in it. `check_operator_duplicates` returns at once with fewer than two declarations, and makes its first pass, over every pair, only if some declaration's `resolve` isn't `RESOLVE_DONE`. After `check_operator_params` it makes the lists, and the two passes that follow go over `for (j = lists[i].first; j < i; j = lists[j].next)`.
+  `operators_compared_early_look_their_names_up_there`, before `import_ambiguity`: `-` on `(Loop, X)`, `(A, A)`, `(A)` and twice on `([2]Loop, A)`, with `Loop :: struct { l: Loop; }` and an `X` of two imports, used in `f`, which `G :: #run f(1)` calls. That `X` is both imports' is said in `f`'s instance, `in 'f' with T = int`, as on main.
+
+- [ ] **Step 2: the lists.** `struct Same_Operands { first, last, next }` and `list_same_operands(c, declared, all_checked, &lists)`, which gives each declaration the index of its list's first and of the next in it; all are in one list unless `all_checked`. The table's keys are copied into the arena, as a `Table` keeps only their address. `check_operator_duplicates` returns at once with fewer than two declarations, and makes its first pass, over every pair, only if some declaration's `resolve` isn't `RESOLVE_DONE`. `all_checked` says so. After `check_operator_params` it makes the lists, and the two passes that follow go over `for (j = lists[i].first; j < i; j = lists[j].next)`.
 - [ ] **Step 3: the symbols.** `Checker.operator_symbols`, a `Table<bool>` freed with the operators, replaces `operator_symbol_taken`. Its key is the scope's number, a space and the symbol; the symbol returned is the rest of the key.
-- [ ] **Step 4:** `bin/unit-tests operator` passes: 40 tests. **Commit.**
+- [ ] **Step 4:** `bin/unit-tests operator` passes: 41 tests. **Commit.**
 
 ### Task 5: Bodies never closed
 
@@ -183,7 +185,17 @@ Release builds on Windows, medians of 5 runs of `rig check`, in seconds of proce
 | the 313 executables of tests/run and examples | identical but for the time and the GUID, except `union_run`, which keeps an address of the compile and differs between two builds of main too |
 | ordinary files, `rig check` and `rig lsp-check`, medians of 60 | medians within 0.8 ms of main's 17 to 50, mostly 0.1 above; the shortest times above and below main's; no more memory than 0.01 MB |
 
-Eleven wrong versions of the change (a list by the wrong key, a list with a link lost, a string hashed by its address, an instance added to no tree, a mark not compared, the count read a token early) each fail at least one unit test.
+A review of the finished change repeated it (release builds of the branch and of main at 0b05de93, `rig check` and `rig lsp-check` trusted and not):
+
+| Input | Result |
+|---|---|
+| 5,300 generated programs on Windows and Linux: operators used early, on circles and two imports' names; instances; broken bodies; made with the final code | the same output |
+| 1,051 tracked `.rig` files, on each system | the same output |
+| 469 executables built on Windows, 553 on Linux | identical but for the time and the GUID, except `union_run` |
+
+It found one difference, since mended: Task 4's lists were made by the operands' types for an early use too, and a message lost the line that names the instance it's in.
+
+Eleven wrong versions of the change (a list by the wrong key, a list with a link lost, a string hashed by its address, an instance added to no tree, a mark not compared, the count read a token early) each fail at least one unit test, and so did 33 of the review's 34; the other compares every pair, which only takes longer.
 
 ## Release note
 
