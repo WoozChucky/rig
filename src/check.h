@@ -106,6 +106,14 @@ struct Branch_Names {
     s64 ifs;
 };
 
+// A use whose name two imports have (Checker.ambiguous), looked up again in
+// an instance of the generic it's in: said once, in the first instance that
+// looked it up, it's this one's mistake too.
+struct Ambiguous_Again {
+    Position at;
+    String instance;  // the instance's chain, as Diagnostic.context
+};
+
 struct Checker {
     Arena *arena;
     Diagnostics *diag;
@@ -133,6 +141,8 @@ struct Checker {
     Table<bool> ambiguous;              // the uses an ambiguity was said at (check_top_level_name), by
                                         // their positions' bytes: each said once, and the use then means
                                         // nothing, with nothing more said (check_said_ambiguous)
+    Array<Ambiguous_Again> ambiguous_again;  // those uses met again in a generic's instance, in the
+                                             // order met (say_ambiguous), for holds_own_mistake
     Array<Table<Ast *>> scopes;  // the blocks being checked, innermost last: the names
                                  // declared in each so far (Ast_Var, Ast_Const, Ast_Param); only the
                                  // innermost body's, a body checked on demand and a declaration

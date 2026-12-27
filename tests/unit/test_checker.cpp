@@ -21706,6 +21706,11 @@ TEST(import_ambiguity_of_a_built_in_types_name) {
         {"main :: () { u8(1); x := u8([]int); }\n", BOTH("2:14") BOTH("2:26")},
         // In a generic, whose instances are checked each on its own.
         {"f :: (a: $T) { x := u8; }\nmain :: () { f(1); f(true); }\n", BOTH("2:21")},
+        // A constant of it is no second mistake in any instance.
+        {"f :: (a: $T) { N :: u8 + 1; z: N; }\nmain :: () { f(1); f(true); }\n", BOTH("2:21")},
+        // But where another instance's u8 is a procedure, N has that mistake.
+        {"g :: () { }\nf :: (a: $T) { #if T == int { u8 :: g; } N :: u8; z: N; }\nmain :: () { f(true); f(1); }\n",
+         BOTH("3:47") "main.rig:3:54: 'N' is not a type\n"},
         // A pointer declared as in C declares p (issue #427).
         {"main :: () { u8 *p = null; p = null; }\n", BOTH("2:14")},
         // But where another instance's u8 is a local, it's that local's.
