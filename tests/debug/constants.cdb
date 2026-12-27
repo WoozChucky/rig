@@ -1,11 +1,11 @@
 l+t
 l+s
 l+l
-bp `constants.rig:21`
-bp `constants.rig:30`
-bp `constants.rig:33`
-bp `constants.rig:36`
-bp `constants.rig:38`
+bp /1 `constants.rig:21`
+bp /1 `constants.rig:30`
+bp /1 `constants.rig:33`
+bp /1 `constants.rig:36`
+bp /1 `constants.rig:38`
 g
 ?? LIMIT
 ?? RATIO

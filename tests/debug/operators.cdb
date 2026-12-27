@@ -2,12 +2,12 @@ l+t
 l+s
 l+l
 x operators!operator*
-bp @!"operators!operator*(Vec2, int)"
-bp @!"operators!operator-(Vec2, [2]int)"
-bm "operators!operator*(Vec2, int)"
-bp @!"operators!operator-(Vec(2), Vec(2))"
-bm "operators!operator+=(*Vec2, Vec2)"
-bm "operators!operator-(Vec2, [2]int)"
+bp /1 @!"operators!operator*(Vec2, int)"
+bp /1 @!"operators!operator-(Vec2, [2]int)"
+bm /1 "operators!operator*(Vec2, int)"
+bp /1 @!"operators!operator-(Vec(2), Vec(2))"
+bm /1 "operators!operator+=(*Vec2, Vec2)"
+bm /1 "operators!operator-(Vec2, [2]int)"
 g
 p
 k 2

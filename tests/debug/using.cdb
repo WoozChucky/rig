@@ -1,8 +1,8 @@
 l+t
 l+s
 l+l
-bp `using.rig:26`
-bp `using.rig:33`
+bp /1 `using.rig:26`
+bp /1 `using.rig:33`
 g
 ?? p
 ?? p.entity.position.x

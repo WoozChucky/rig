@@ -1,7 +1,7 @@
 l+t
 l+s
 l+l
-bp `procedure_values.rig:31`
+bp /1 `procedure_values.rig:31`
 g
 dv /t
 dx f
@@ -17,12 +17,14 @@ g
 .call @@c++(table[1])(context, 3, 4)
 g
 bc *
-bp `procedure_values.rig:21`
+bp /1 `procedure_values.rig:21`
 g
 dv /t
 dx f
 .call @@c++(f)(context, 1, 2)
 g
+p
+bp /1 `procedure_values.rig:21`
 g
 dx f
 q

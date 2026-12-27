@@ -2,8 +2,8 @@ l+t
 l+s
 l+l
 x generics!ring*
-bp `generics.rig:20`
-bm generics!pick*
+bp /1 `generics.rig:20`
+bm /1 generics!pick*
 g
 p
 k 1

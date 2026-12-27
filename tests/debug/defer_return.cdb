@@ -1,7 +1,7 @@
 l+t
 l+s
 l+l
-bp `defer_return.rig:20`
+bp /1 `defer_return.rig:20`
 g
 ?? LIMIT
 ?? LABEL
