@@ -1607,9 +1607,10 @@ static void begin_procedure_debug_info(Backend *b, Arena *a, Ir_Proc *p, LLVMVal
     // none before the declaration, and LLVM drops the records outside the
     // local's scope: a declaration's store is outside it, and what is known
     // of the value there would be lost (<value unavailable> where the whole
-    // block's scope shows it). A copy of deferred code outside a scope that
-    // hides a name would then still be in that name's block, so it's where
-    // its defer was reached instead (Ir_Scope.reached).
+    // block's scope shows it). In the block of its way out, a copy of
+    // deferred code would then be in the scope of every local declared there,
+    // one that hides a name it reads too, so it's where its defer was
+    // reached instead (Ir_Scope.reached).
     body->scopes = arena_new_array<LLVMMetadataRef>(a, p->scopes.count);
     body->scope_count = p->scopes.count;
     body->scopes[0] = subprogram;

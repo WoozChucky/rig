@@ -4005,11 +4005,9 @@ static s32 scope_of_copy(Lowering *l, Deferred d) { return outside_hiding(l, l->
 static void lower_deferred(Lowering *l, Deferred d, Ast_Proc *source) {
     Ast *statement = d.defer->statement;
     Position at = statement_position(statement);
-    s32 outside = scope_of_copy(l, d);
-    bool left = outside != l->scope;
-    place(l, at, outside);
+    place(l, at, scope_of_copy(l, d));
     l->scope = new_scope(l, at);
-    if (left) l->proc->scopes[l->scope].reached = d.scope;
+    l->proc->scopes[l->scope].reached = d.scope;
     l->context = d.context;
     bool repeating = l->repeating;
     l->repeating = repeating || d.copied;

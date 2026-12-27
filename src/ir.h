@@ -563,8 +563,8 @@ struct Ir_Scope {
                             // optimised code is described without it (llvm_backend.cpp's
                             // begin_procedure_debug_info)
     bool has_local = false; // a local is declared in it, not only in the scopes inside it
-    s32 reached = -1;       // for a copy of deferred code outside a scope that hides a name, the one
-                            // the defer was reached in: what it's inside in optimised code
+    s32 reached = -1;       // for a copy of deferred code, the scope its defer was reached in, which
+                            // it's inside in optimised code; -1 for any other
     s32 declarations = 0;   // the scopes declarations started among it and those around it
 };
 

@@ -2542,9 +2542,9 @@ TEST(llvm_optimised_locals_are_their_blocks) {
     // it has one, and those outside its scope would be lost
     // (begin_procedure_debug_info). A block of the source is one still, and
     // so is what follows a declaration that hides a name a debugger shows
-    // (the inner x's), but not one it shows nothing by (put's). The copy of
-    // the deferred line outside put's block is in the block of its defer,
-    // main's: outside put's alone, it would be where put stands.
+    // (the inner x's), but not one it shows nothing by (put's). A copy of
+    // the deferred line is in the block of its defer, main's: in the way
+    // out's, it would be where put is declared for the whole block.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "putchar :: (c: s32) -> s32 #foreign libc; put :: putchar;\n"
@@ -2557,14 +2557,15 @@ TEST(llvm_optimised_locals_are_their_blocks) {
                                 "    }\n"
                                 "    defer putchar(3);\n"      // 9
                                 "    if y == 1 {\n"            // 10
-                                "        put := putchar(2);\n"  // 11
-                                "        return;\n"
+                                "        if x == 3 { return; }\n"
+                                "        put := putchar(2);\n"  // 12
+                                "        while true { putchar(put); }\n"
                                 "    }\n"
                                 "    while true { putchar(4); }\n"
                                 "}\n");
     for (int t = 0; t < TARGET_COUNT; t++) {
         if (!target_is_built((Target)t)) continue;
-        CHECK_EQ(count_of(llvm_text(&a, m, (Target)t), "!DILexicalBlock("), 9);
+        CHECK_EQ(count_of(llvm_text(&a, m, (Target)t), "!DILexicalBlock("), 11);
         String text = {}, error = {};
         CHECK(llvm_ir_text(&a, m, (Target)t, &text, &error, true));
         String main = defined_node(line_with(text, "!DISubprogram(name: \"main\""));
@@ -2572,7 +2573,7 @@ TEST(llvm_optimised_locals_are_their_blocks) {
         CHECK(!contains(text, "line: 3, column: 5)"));
         CHECK(!contains(text, "line: 4, column: 5)"));
         CHECK(contains(text, "line: 6, column: 9)"));
-        CHECK(!contains(text, "line: 11, column: 9)"));
+        CHECK(!contains(text, "line: 12, column: 9)"));
         String copy = line_with(text, "line: 9, column: 11)");
         const char *in_main = string_cstr(&a, string_printf(&a,
                                                             "!DILexicalBlock(scope: " STR_FMT ", file: " STR_FMT
