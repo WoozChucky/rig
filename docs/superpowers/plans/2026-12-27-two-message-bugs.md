@@ -53,6 +53,8 @@
 
 - Which declaration a real circle is said at still depends on the order, as spec 4.8 says.
 - A use of `T` is told or not by the order when `f` has a mistake of its own: `T :: f; f :: (a: Nope) { } g :: (b: T) { }` gives one error, and with `g` first two. Main does the same.
+- `*u8 *p = null;`, a `*` before the type too, with `u8` ambiguous, isn't seen by fact 7's line: `unknown identifier 'p'` at its uses, new for `u8`, as main says for any other ambiguous name.
+- In a generic's body `u8 *p = null;` is `unknown identifier 'p'`, ambiguous or not, as on main.
 - Each use of an alias under way now walks its chain: 2000 parameters of an alias 900 names long take 0.1 s to check instead of 0.03.
 
 ## Global Constraints
