@@ -2,7 +2,7 @@ l+t
 l+s
 l+l
 bp /1 `defer_jumps.rig:11`
-bp `defer_jumps.rig:18`
+bp /1 `defer_jumps.rig:18`
 g
 p
 p

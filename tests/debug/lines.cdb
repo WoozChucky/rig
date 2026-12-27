@@ -1,7 +1,7 @@
 l+t
 l+s
 l+l
-bp `lines.rig:14`
+bp /1 `lines.rig:14`
 g
 dv /t
 k

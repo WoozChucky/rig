@@ -3,12 +3,12 @@ l+s
 l+l
 x basic_generic!Basic::table_set*
 x basic_generic!Basic::table_set*
-bp @!"basic_generic!Basic::table_set(K = string, V = int)"
-bp @!"basic_generic!Basic::hash(T = string)"
-bp @!"basic_generic!Basic::sort(T = int)"
-bp @!"basic_generic!Basic::min(T = u8)"
-bp @!"basic_generic!Basic::sqrt(T = float64)"
-bp @!"basic_generic!Basic::binary_search(T = int, K = int)"
+bp /1 @!"basic_generic!Basic::table_set(K = string, V = int)"
+bp /1 @!"basic_generic!Basic::hash(T = string)"
+bp /1 @!"basic_generic!Basic::sort(T = int)"
+bp /1 @!"basic_generic!Basic::min(T = u8)"
+bp /1 @!"basic_generic!Basic::sqrt(T = float64)"
+bp /1 @!"basic_generic!Basic::binary_search(T = int, K = int)"
 g
 p
 k 2

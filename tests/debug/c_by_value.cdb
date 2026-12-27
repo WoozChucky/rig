@@ -1,18 +1,18 @@
 l+t
 l+s
 l+l
-bp c_by_value!scale
+bp /1 c_by_value!scale
 g
 p
 dv /t
 ?? v.y
-bp c_by_value!twice
+bp /1 c_by_value!twice
 g
 p
 dv /t
 ?? m->m15
 ?? m.m15
-bp c_by_value!pick
+bp /1 c_by_value!pick
 g
 p
 dv /t

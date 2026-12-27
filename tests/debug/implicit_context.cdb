@@ -2,8 +2,8 @@ l+t
 l+s
 l+l
 dt implicit_context!twice
-bp `implicit_context.rig:21`
-bp `implicit_context.rig:23`
+bp /1 `implicit_context.rig:21`
+bp /1 `implicit_context.rig:23`
 g
 dv /t
 ?? context == &default_context
@@ -12,15 +12,15 @@ dv /t
 g
 g
 dv /t
-bp `implicit_context.rig:9`
+bp /1 `implicit_context.rig:9`
 g
 dv /t
 r? $t0 = context
 .frame 1
 ?? @$t0 == &other
 bc *
-bp `implicit_context.rig:14`
-bp `implicit_context.rig:16`
+bp /1 `implicit_context.rig:14`
+bp /1 `implicit_context.rig:16`
 g
 dv /t
 dx context

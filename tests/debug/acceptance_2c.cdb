@@ -1,7 +1,7 @@
 l+t
 l+s
 l+l
-bp `acceptance_2c.rig:40`
+bp /1 `acceptance_2c.rig:40`
 g
 k
 ?? a->count

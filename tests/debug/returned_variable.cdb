@@ -1,7 +1,7 @@
 l+t
 l+s
 l+l
-bp `returned_variable.rig:18`
+bp /1 `returned_variable.rig:18`
 g
 dv /t
 ?? p->b

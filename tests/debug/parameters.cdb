@@ -1,8 +1,8 @@
 l+t
 l+s
 l+l
-bp parameters!choose
-bp parameters!say
+bp /1 parameters!choose
+bp /1 parameters!say
 g
 p
 p
