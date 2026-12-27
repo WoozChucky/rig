@@ -980,11 +980,15 @@ static void add_constant(Lowering *l, Ast_Const *c, s32 scope) {
 }
 
 // Whether what scope `scope` declares is visible in the current scope: it's
-// that one or one around it, or -1, every one's.
-static bool in_scope(Lowering *l, s32 scope) {
-    s32 at = l->scope;
-    while (at >= 0 && at != scope) at = l->proc->scopes[at].parent;
-    return at == scope;
+// that one or one around it, or -1, every one's. A scope comes after those
+// around it. *at, the current scope at first, is where the last search
+// ended, for the next to go on from: when a name is declared in many blocks,
+// climbing from the current scope for each, up to a thousand scopes, would
+// take most of the compiler's time.
+static bool in_scope(Lowering *l, s32 scope, s32 *at) {
+    if (*at < scope) *at = l->scope;
+    while (*at > scope) *at = l->proc->scopes[*at].parent;
+    return *at == scope;
 }
 
 // Whether a local or a constant named `name`, declared here, hides a name
@@ -1000,9 +1004,10 @@ static bool in_scope(Lowering *l, s32 scope) {
 // scopes, which a compile-time module, never compiled, gives no debugger.
 static bool hides_a_name(Lowering *l, String name) {
     if (table_get(&l->shown_names, name)) return true;
-    for (s64 i = 0; i < l->proc->vars.count; i++) {
+    s32 at = l->scope;
+    for (s64 i = l->proc->vars.count - 1; i >= 0; i--) {
         Ir_Var *v = &l->proc->vars[i];
-        if (string_eq(v->name, name) && in_scope(l, v->scope)) return true;
+        if (string_eq(v->name, name) && in_scope(l, v->scope, &at)) return true;
     }
     return false;
 }
@@ -1012,9 +1017,10 @@ static bool hides_a_name(Lowering *l, String name) {
 // would show the hiding one for it.
 static bool hides_an_unshown(Lowering *l, String name) {
     if (table_get(&l->unshown_names, name)) return true;
-    for (s64 i = 0; i < l->unshown.count; i++) {
+    s32 at = l->scope;
+    for (s64 i = l->unshown.count - 1; i >= 0; i--) {
         Unshown_Name *u = &l->unshown[i];
-        if (string_eq(u->name, name) && in_scope(l, u->scope)) return true;
+        if (string_eq(u->name, name) && in_scope(l, u->scope, &at)) return true;
     }
     return false;
 }
