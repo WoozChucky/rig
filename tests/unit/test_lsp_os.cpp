@@ -660,6 +660,70 @@ TEST(timed_child_dies_with_its_runner) {
     // parent itself: test_harness.cpp's harness_in_file_ends_with_its_parent.)
     check_child_dies_with_its_runner("timed_child_dies_with_its_runner", "timed");
 }
+
+// The process `parent` started, once there is one, within 10 seconds; else
+// 0. Its console's conhost.exe, which Windows starts for it, isn't one.
+static DWORD first_child_of(DWORD parent) {
+    // Looked for without a pause: Sleep(1) may take 15 ms, and the moment
+    // the test is after is shorter.
+    s64 start = lsp_milliseconds();
+    while (lsp_milliseconds() - start < 10000) {
+        HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        PROCESSENTRY32W entry = {};
+        entry.dwSize = sizeof entry;
+        DWORD child = 0;
+        for (BOOL more = Process32FirstW(all, &entry); more && !child; more = Process32NextW(all, &entry)) {
+            if (entry.th32ParentProcessID == parent && _wcsicmp(entry.szExeFile, L"conhost.exe") != 0) {
+                child = entry.th32ProcessID;
+            }
+        }
+        CloseHandle(all);
+        if (child) return child;
+    }
+    return 0;
+}
+
+TEST(child_starts_tied_to_its_runner) {
+    // The runner killed as soon as its child is there, before the child has
+    // run at all: it must end all the same (issue #348). A child put in its
+    // job only once made was in none for a moment, suspended, and stayed so
+    // for good. Each way of running one, a few times, as the moment is
+    // short.
+    Arena a = arena_make();
+    String file = path_absolute(&a, os_current_directory(&a), str(".build/tests/child_starts_tied.pid"), true);
+    os_make_directory(str(".build"));
+    os_make_directory(str(".build/tests"));
+    const char *ways[] = {"check", "timed", "attached"};
+    for (const char *how : ways) {
+        for (s32 i = 0; i < 8; i++) {
+            String line = string_printf(&a, "\"" STR_FMT "\" --run-child-and-wait \"" STR_FMT "\" %s",
+                                        STR_ARG(unit_tests_path(&a)), STR_ARG(file), how);
+            STARTUPINFOW startup = {};
+            startup.cb = sizeof startup;
+            PROCESS_INFORMATION runner = {};
+            bool started = CreateProcessW(nullptr, to_wide(&a, line), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                                          nullptr, &startup, &runner);
+            CHECK(started);
+            if (!started) break;
+            DWORD child = first_child_of(runner.dwProcessId);
+            TerminateProcess(runner.hProcess, 1);
+            WaitForSingleObject(runner.hProcess, INFINITE);
+            CloseHandle(runner.hThread);
+            CloseHandle(runner.hProcess);
+            bool gone = child && process_gone(&a, string_printf(&a, "%lu", child));
+            CHECK(gone);
+            if (gone) continue;
+            HANDLE left = child ? OpenProcess(PROCESS_TERMINATE, FALSE, child) : nullptr;
+            if (left) {
+                TerminateProcess(left, 1);
+                CloseHandle(left);
+            }
+            break;
+        }
+    }
+    os_remove_tree(file);
+    arena_free(&a);
+}
 #endif
 
 TEST(lsp_child_kept_stdout_not_inherited) {
