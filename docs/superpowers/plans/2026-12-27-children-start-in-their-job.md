@@ -6,12 +6,14 @@
 
 Each of the three starts a child so: `CreateProcessW` with `CREATE_SUSPENDED`, `AssignProcessToJobObject`, `ResumeThread`. The job ends what's in it when its owner ends. An owner killed between the first and the last leaves a child that is suspended, in no job, for good, holding its `rig.exe` locked.
 
-Measured on main (67c2c809 and later), the owner killed at a moment between 0 and 60 ms after its start:
+Measured on main (5897d2bc), the owner killed at a moment between 0 and 60 ms after its start:
 
 | Child of | Kills | Children left, none of which ever ran |
 |---|---|---|
 | `lsp_run_child` (`rig lsp`'s checks) | 945 | 57 |
 | `run_process` with a time limit (the tests') | 999 | 71 |
+
+With the change, none in 3526 kills: 1182 and 1221 of these two, and 1123 of `os_run_attached` (`rig test`).
 
 ## Decision
 
