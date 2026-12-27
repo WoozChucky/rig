@@ -481,8 +481,7 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
         return bound;
     } else if (decl->kind == AST_CONST && !decl->type && ((Ast_Const *)decl)->value &&
                written_as_top_level_type(c, ((Ast_Const *)decl)->value) &&
-               may_call_instance(c, ((Ast_Const *)decl)->value) &&
-               (((Ast_Const *)decl)->resolve != RESOLVE_NOT_YET || may_be_alias(c, (Ast_Const *)decl))) {
+               may_be_alias(c, (Ast_Const *)decl)) {
         // A constant whose value is written as a type may be, but which has
         // no type, had its own mistake said (`V :: []Nope;`, `P ::
         // Pair(int, Nope);`, or an unknown callee's, `K :: nope(1);`), or
@@ -491,7 +490,7 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
         // nothing more. One find_name left as it is, which is no alias
         // (may_be_alias, `K :: g;` with g a variable), is no type, as is a
         // call of anything but a generic struct, `K :: f(1);` with f a
-        // procedure (may_call_instance), whether worked out yet or not: the
+        // procedure, whether worked out yet, or under way, or not: the
         // branch below says so, and records the note, which check()
         // withdraws at its end when the constant has no type and its own
         // declaration said a mistake (withdraw_repeated_not_a_type). So
@@ -1026,15 +1025,17 @@ static bool may_call_instance(Checker *c, Ast *value) {
 // instance (spec 3.23, may_call_instance), or a name that is a struct's,
 // an enum's, a built-in type's, none's (an unknown identifier, said when
 // the constant is worked out), a broken declaration's (is_broken_entry),
-// which may have been a type's, or a constant's that is an alias, is under
-// way (a circle, which working it out says), had its own mistake said, or
-// may be an alias in turn; a module's name, J.x (spec 2.14), is looked up
-// so among J's module's public names. A name of a variable, a procedure or
-// a constant that is no alias makes it none, and so does a member that is
-// no module's name, a field, g.a. Its value is looked up at the top level
-// only, as resolve_global checks it, no scopes open, from its own file. A
-// chain longer than the top level has names goes round a circle, which
-// working it out says.
+// which may have been a type's, or a constant's that is an alias, was
+// found in a circle, had its own mistake said, or may be an alias in turn;
+// a module's name, J.x (spec 2.14), is looked up so among J's module's
+// public names. A name of a variable, a procedure or a constant that is no
+// alias makes it none, and so does a member that is no module's name, a
+// field, g.a. That holds of a constant under way too: `T :: f;` with `f ::
+// (a: T) {}` is no alias, so T in f's signature is "'T' is not a type",
+// whichever of the two is worked out first, and no circle (issue #450).
+// Its value is looked up at the top level only, as resolve_global checks
+// it, no scopes open, from its own file. A chain longer than the top level
+// has names goes round a circle, which working it out says.
 static bool may_be_alias(Checker *c, Ast_Const *constant) {
     for (s64 steps = 0; steps <= c->top_level_names; steps++) {
         // A call of anything but a generic struct is a value, worked out
@@ -1042,7 +1043,7 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
         if (!may_call_instance(c, constant->value)) return false;
         if (constant->resolve == RESOLVE_DONE) return constant->alias || !constant->type;
         if (!written_as_top_level_type(c, constant->value)) return false;
-        if (constant->resolve != RESOLVE_NOT_YET) return true;
+        if (constant->resolve == RESOLVE_CYCLE) return true;
         Ast *value = constant->value;
         while (value->kind == AST_UNARY) value = ((Ast_Unary *)value)->operand;
         if (value->kind == AST_TYPE_VALUE || value->kind == AST_CALL) return true;

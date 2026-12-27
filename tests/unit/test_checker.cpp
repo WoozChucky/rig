@@ -16336,6 +16336,42 @@ TEST(an_alias_of_no_type_is_one_mistake) {
     arena_free(&a);
 }
 
+TEST(an_alias_of_a_procedure_its_signature_names) {
+    // `T :: f;` with f a procedure is no alias, whatever f's signature says
+    // of T: "'T' is not a type", at its first use as a type, whichever of
+    // the two is worked out first, and no circle (issue #450).
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *message;
+    };
+    const Case cases[] = {
+        {"T :: f;\nf :: (a: T) { }\n", "2:10: 'T' is not a type\n"},
+        {"f :: (a: T) { }\nT :: f;\n", "1:10: 'T' is not a type\n"},
+        {"T :: f;\nf :: (a: [2]*T, b: T) -> T { x: T; return x; }\n", "2:14: 'T' is not a type\n"},
+        {"T :: f;\nf :: (n: int = size_of(T)) { }\n", "2:24: 'T' is not a type\n"},
+        // Through more aliases, the one said being the one f names.
+        {"U :: T;\nT :: f;\nf :: (a: U) { }\n", "3:10: 'U' is not a type\n"},
+        {"T :: f;\nU :: *T;\nf :: (a: U) { }\n", "3:10: 'U' is not a type\n"},
+        {"U :: T;\nT :: f;\nf :: (a: T) { }\n", "3:10: 'T' is not a type\n"},
+        // Through a struct's field, a generic's and a written type.
+        {"T :: f;\nf :: (a: S) { }\nS :: struct { t: T; }\n", "3:18: 'T' is not a type\n"},
+        {"T :: f;\nf :: (a: B(int)) { }\nB :: struct (X: Type) { x: X; t: T; }\n", "3:34: 'T' is not a type\n"},
+        {"T :: f;\nf :: (a: F) { }\nF :: #type (a: T) -> int;\n", "3:16: 'T' is not a type\n"},
+        // Nor is a variable a type, nor a constant that is a number.
+        {"T :: g;\ng: *T = null;\n", "2:5: 'T' is not a type\n"},
+        {"T :: N;\nN :: size_of(T);\n", "2:14: 'T' is not a type\n"},
+        // What needs itself is a circle still: a type, or T's value.
+        {"T :: #type (a: T) -> int;\n", "1:1: 'T' is defined in terms of itself\n"},
+        {"T :: U;\nU :: *T;\nf :: (a: T) { }\n", "1:1: 'T' is defined in terms of itself\n"},
+        {"T :: f;\nf :: (a: [T]int, b: T) { }\n", "1:1: 'T' is defined in terms of itself\n"},
+    };
+    for (const Case &k : cases) {
+        CHECK_STR(check_source(&a, string_cstr(&a, string_printf(&a, "%smain :: () { }\n", k.text))), k.message);
+    }
+    arena_free(&a);
+}
+
 TEST(a_failed_constant_says_nothing_more_as_a_type) {
     // A constant whose declaration had its own mistake said is no second
     // mistake where it's used as a type, before its declaration or after,
