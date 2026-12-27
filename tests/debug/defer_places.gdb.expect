@@ -1,0 +1,34 @@
+f (context=0x
+n=1) at
+defer_places.rig:15
+putchar(10);
+f (context=0x
+n=1) at
+defer_places.rig:16
+t := id(p);
+No matching locals.
+f (context=0x
+n=2) at
+defer_places.rig:15
+putchar(10);
+f (context=0x
+n=2) at
+defer_places.rig:16
+t := id(p);
+f (context=0x
+n=3) at
+defer_places.rig:15
+putchar(10);
+q = 9
+p = 3
+f (context=0x
+n=3) at
+defer_places.rig:16
+t := id(p);
+u := t * 2;
+t = 3
+putchar(cast(s32) (64 + u));
+u = 6
+t = 3
+!t = 0
+!.debug_names not created by gdb

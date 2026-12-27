@@ -15,14 +15,14 @@ size
 Mode FREE_ALL (0n3)
 A = 0n0
 B = 0n200
-Mode m = FREE (0n2)
-Small s = B
-Tiny t = DOWN (0n-2)
-Wide w = LOW (0n-300)
-Large g = FAR (0n-70000)
-Look f = 0n5
-Mode odd = 0n7
 struct Request r
+Mode odd = 0n7
+Look f = 0n5
+Large g = FAR (0n-70000)
+Wide w = LOW (0n-300)
+Tiny t = DOWN (0n-2)
+Small s = B
+Mode m = FREE (0n2)
 35:     return n;
 Mode FREE (0n2)
 !Couldn't resolve error

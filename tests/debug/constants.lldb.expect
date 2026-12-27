@@ -35,12 +35,12 @@ constants`main at constants.rig:33
 z := LIMIT + y;
 (long) $18 = 99
 (string) $19 = (count = 5, data = "inner")
-(long) i = 1
-(long) x = 15
 (long) STEP = 7
 (float) HALF = 1.5
 (double) RATE = 2.5
 (bool) DONE = false
+(long) i = 1
+(long) x = 15
 (long) y = 22
 (long) LIMIT = 99
 constants`main at constants.rig:36

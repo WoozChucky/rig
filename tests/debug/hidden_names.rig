@@ -1,0 +1,54 @@
+// The names a debugger shows where a local hides one the code reads
+// (bin/run-tests runs it under gdb with hidden_names.gdb and under cdb with
+// hidden_names.cdb). At `grow`'s `while` line, whose code is in the loop's
+// block, the condition reads the outer x, and a debugger shows that one, not
+// the body's, and no local of the body. In `leave`, the deferred line reads
+// p.x, a field of the using parameter, and the x its block declares isn't
+// shown there (cdb lists it, with no value). On `main`'s line of three
+// statements, `late` is shown from the line's start, not from the line
+// before it. And gdb stops at `count`'s `while`, a procedure's first code,
+// once an iteration (spec 10.7); lldb, on arm64, also at each jump into a loop.
+putchar :: (c: s32) -> s32 #foreign libc;
+
+P :: struct { x: int; }
+
+grow :: (n: int) -> int {
+    x := n;
+    if n == 100 {
+        putchar(65);
+    }
+    while x < 13 {
+        x += 1;
+        y := x * 2;
+        x := 1000 + y;
+        putchar(66);
+    }
+    return x;
+}
+
+leave :: (using p: P, n: int) {
+    defer putchar(cast(s32) (64 + x));
+    if n == 1 {
+        x := 500;
+        putchar(cast(s32) (x - 430));
+        return;
+    }
+    putchar(67);
+}
+
+g := 0;
+
+count :: () #c_call {
+    while g < 3 {
+        y := g;
+        g = y + 1;
+    }
+}
+
+main :: () {
+    n := grow(11);
+    leave(P.{3}, 1);
+    count();
+    putchar(68);
+    putchar(69); late := n; putchar(cast(s32) (57 + late));
+}

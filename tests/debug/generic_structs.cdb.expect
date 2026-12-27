@@ -1,7 +1,7 @@
-struct Pair(int, bool) p
-struct Ring(int, 3) r
-struct List(int) head
 struct Box(*u8) b
+struct List(int) head
+struct Ring(int, 3) r
+struct Pair(int, bool) p
 items            : [3]
 0n2
 struct Box(*u8)

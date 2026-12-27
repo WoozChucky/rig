@@ -1,20 +1,20 @@
 54:     putchar(10);
-int64 x = 0n3
-char c = 0n-3
-unsigned short u = 0xfde8
-bool flag = true
-float ratio = 1.5
-double precise = 2.25
-struct string s = struct string
-struct Point point = struct Point
-int64 [5] numbers = int64 [5]
-struct []int view = struct []int
-struct Node node = struct Node
-struct Tree tree = struct Tree
-struct Empty empty = struct Empty
-int64 [] none = int64 []
-unsigned char [65536] big = unsigned char [65536]
 void * nothing = 0x00000000`00000000
+unsigned char [65536] big = unsigned char [65536]
+int64 [] none = int64 []
+struct Empty empty = struct Empty
+struct Tree tree = struct Tree
+struct Node node = struct Node
+struct []int view = struct []int
+int64 [5] numbers = int64 [5]
+struct Point point = struct Point
+struct string s = struct string
+double precise = 2.25
+float ratio = 1.5
+bool flag = true
+unsigned short u = 0xfde8
+char c = 0n-3
+int64 x = 0n3
 int64 0n8
 struct string
 +0x000 count            : 0n2

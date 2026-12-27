@@ -26,13 +26,13 @@ split  int64 (
 Pair*,
 Context*,
 int64)
-20:     p := Pair.{n, n + 1};
+22:     p := Pair.{n, n + 1};
 struct Pair * result$ = 0x
 struct Context * context = 0x
 int64 n = 0n5
 ?? result$
 struct Pair * 0x
-54:     s := sum(q);
+56:     s := sum(q);
 ?? q
 a                : 0n9
 b                : 0n10
@@ -44,6 +44,22 @@ count            : 0n5
 ?? b[1]
 int64 0n14
 Too few arguments
+42:     s := p.a + p.b;
+struct Context * context = 0x
+struct Pair * p = 0x
+int64 0n10
+.call returns:
+int64 0n8
+70:     p := Pair.{n, n + 1};
+struct Pair * result$1 = 0x
+struct Pair * result$2 = 0x
+struct Context * context = 0x
+int64 n = 0n2
+75:     p := Pair.{n, n + 1};
+struct Pair * result$ = 0x
+struct Context * context = 0x
+int64 n = 0n4
+60:     words();
 ?? x
 a                : 0n3
 b                : 0n4
@@ -55,18 +71,3 @@ int64 0n12
 ?? z
 a                : 0n4
 b                : 0n5
-40:     s := p.a + p.b;
-struct Context * context = 0x
-struct Pair * p = 0x
-int64 0n10
-.call returns:
-int64 0n8
-68:     p := Pair.{n, n + 1};
-struct Pair * result$1 = 0x
-struct Pair * result$2 = 0x
-struct Context * context = 0x
-int64 n = 0n2
-73:     p := Pair.{n, n + 1};
-struct Pair * result$ = 0x
-struct Context * context = 0x
-int64 n = 0n4

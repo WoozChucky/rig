@@ -29,7 +29,14 @@ print make(&q, context, 7)
 print q
 print both(&b, context, 4)
 print b
-break aggregates.rig:64
+break pairs
+break split
+continue
+bt 1
+continue
+bt 1
+delete
+break aggregates.rig:66
 continue
 print new
 print this
@@ -40,9 +47,3 @@ print x
 print y
 print split(&z, context, 4)
 print z
-break pairs
-break split
-continue
-bt 1
-continue
-bt 1

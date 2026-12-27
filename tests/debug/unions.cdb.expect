@@ -1,8 +1,8 @@
 43:     putchar(10);
-union Value v = union Value
-struct Event e = struct Event
-union Word w = union Word
 struct Deep deep = struct Deep
+union Word w = union Word
+struct Event e = struct Event
+union Value v = union Value
 union Value
 +0x000 i                : 0n4609434218613702656
 +0x000 f                : 1.5

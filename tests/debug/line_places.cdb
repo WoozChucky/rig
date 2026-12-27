@@ -1,0 +1,24 @@
+l+t
+l+s
+l+l
+bp /1 `line_places.rig:28`
+g
+?? i
+?? a
+p
+?? a
+p
+?? a
+bp /1 `line_places.rig:34`
+g
+p
+dv
+p
+?? b
+bp /1 `line_places.rig:22`
+g
+p
+?? t
+p
+dv
+q

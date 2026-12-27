@@ -478,7 +478,7 @@ struct Local {
 // and not where the defer is.
 struct Deferred {
     Ast_Defer *defer;
-    s32 scope;    // l->scope where the defer was reached: each copy's scope is inside it
+    s32 scope;    // l->scope where the defer was reached: each copy's scope is inside it (scope_of_copy)
     s32 context;  // l->context where the defer was reached: each copy runs with it (spec 6.12, 6.13)
     bool copied;  // a copy has been lowered: the later ones are lowered as repeats, which don't report
                   // lowering's errors again (Lowering.repeating)
@@ -492,6 +492,14 @@ struct Pending_Constant {
     Ir_Proc *proc;
     s64 var;
     Ast_Const *decl;
+};
+
+// A name the program can use in the procedure being lowered that a debugger
+// shows nothing by (Lowering.unshown), visible in scope `scope` and those
+// inside it: in every one when it's -1.
+struct Unshown_Name {
+    String name;
+    s32 scope;
 };
 
 // A description made and not yet filled: its type and its global's index
@@ -561,6 +569,12 @@ struct Lowering {
                               // the procedures entered in proc_index and global_index (shown_name),
                               // and of the top-level constants recorded (add_constant), each its name
                               // in the source, a module's as the program's, as gdb shows them
+    Table<bool> unshown_names;  // the top-level constants naming a procedure, which a debugger
+                              // shows nothing by (is_shown_constant)
+    // The other names of values it shows nothing by, of the procedure being
+    // lowered (name_hides): its using parameters' fields, its instance's
+    // constants, and its body's constants naming a procedure lowered so far.
+    Array<Unshown_Name> unshown;
     s32 string_count;         // the str.N globals made so far (add_bytes, which says whose bytes each holds)
     // Each string literal node's str.N, by pointer_key: one per literal,
     // however many uses and constants reach it (literal_global).
@@ -650,10 +664,10 @@ struct Lowering {
     // information"): every one emitted gets them. lower_statement_body sets
     // pos to each statement's; a loop, an if and a failing check set it to
     // the place that stands for their own code, a block that's a scope sets
-    // scope while its statements are lowered, and a declaration that hides a
-    // name a debugger shows (lower_statement_body's AST_VAR and AST_CONST,
-    // lower_multi_var) sets it to the scope it starts, until the end of its
-    // block. While a call's default values are lowered, filled_at stands in
+    // scope while its statements are lowered, and a declaration
+    // (lower_statement_body's AST_VAR and AST_CONST, lower_multi_var) sets it
+    // to the scope it starts (start_scope), until the end of its block.
+    // While a call's default values are lowered, filled_at stands in
     // for pos (emitted_at), but for a failure on demand (fail_in_place).
     Position pos;             // line 0 in the procedures the compiler makes
     bool filling;             // a call's default values are being lowered (lower_call_results, spec 7.2)
@@ -661,9 +675,12 @@ struct Lowering {
                               // caller's, where their instructions are (emitted_at), since a default may
                               // be written in another file; but on demand a failure's are at its own
                               // place (fail_in_place)
+    s32 last_line;            // the line of the last instruction emitted; the body's '{', before its first
+    s32 next_line;            // while a declaration is lowered, the line of the code after it: the next
+                              // statement with code's, or its block's '}' (declares_at_line)
     s32 scope;                // an index in proc->scopes; -1 in the procedures the compiler makes
     s32 block_scope;          // the scope of the block whose statements are being lowered (lower_block),
-                              // which a hiding declaration's doesn't replace: where a constant that
+                              // which a declaration's doesn't replace: where a constant that
                               // hides nothing is recorded (lower_statement_body's AST_CONST)
     bool is_entry;            // the procedure being lowered is Rig's main, C's main: its returns
                               // give C's int, 0
@@ -801,6 +818,7 @@ static Ir_Instr *emit_in(Lowering *l, s32 block, Ir_Op op, Ir_Type type) {
     Ir_Instr *instr = ir_emit(l->proc, block, op, type);
     instr->pos = emitted_at(l);
     instr->scope = l->scope;
+    l->last_line = instr->pos.line;
     return instr;
 }
 
@@ -812,6 +830,7 @@ static Ir_Instr *emit_call(Lowering *l, s32 callee, Array<s32> args) {
     Ir_Instr *call = ir_emit_call(l->module, l->proc, l->block, callee, args);
     call->pos = emitted_at(l);
     call->scope = l->scope;
+    l->last_line = call->pos.line;
     return call;
 }
 
@@ -821,17 +840,58 @@ static Ir_Instr *emit_call_indirect(Lowering *l, s32 callee, Ir_Proc *signature,
     Ir_Instr *call = ir_emit_call_indirect(l->proc, l->block, callee, signature, args);
     call->pos = emitted_at(l);
     call->scope = l->scope;
+    l->last_line = call->pos.line;
     return call;
 }
 
 // A new scope of the current procedure, inside the current one, starting
 // at `pos`; its index. It's made when lowering reaches its code, so scopes
 // are numbered in the order their code comes. (The instructions go on in
-// the current scope until the caller makes the new one current.)
-static s32 new_scope(Lowering *l, Position pos) {
-    array_add(&l->proc->scopes, Ir_Scope{l->scope, pos});
+// the current scope until the caller makes the new one current.) `hides` is
+// what a name it will declare hides (name_hides).
+static s32 new_scope(Lowering *l, Position pos, Ir_Hides hides = HIDES_NOTHING) {
+    s32 declarations = l->scope < 0 ? 0 : l->proc->scopes[l->scope].declarations;
+    array_add(&l->proc->scopes, Ir_Scope{l->scope, pos, hides, false, false, -1, declarations});
     return (s32)(l->proc->scopes.count - 1);
 }
+
+// Scope `scope` declares a name that hides `hides`.
+static void mark_hides(Lowering *l, s32 scope, Ir_Hides hides) {
+    Ir_Scope *s = &l->proc->scopes[scope];
+    if (s->hides < hides) s->hides = hides;
+}
+
+// How many scopes that declarations started may be inside one another. LLVM
+// walks up a scope's parents for each instruction in it, and goes down them
+// by recursion: with one for every local, a procedure of 20,000 took 8 s to
+// compile rather than 0.4, and on Linux overflowed the stack.
+static const s32 MAX_DECLARATION_SCOPES = 1000;
+
+// Starts the scope of the declaration at `pos`, a local's or a hiding
+// constant's (ir.h's "Scopes"), and makes it current, until the end of the
+// declaration's block. Past MAX_DECLARATION_SCOPES the current scope stays,
+// and what's declared is in it: a debugger shows it from that scope's start.
+static void start_scope(Lowering *l, Position pos, Ir_Hides hides) {
+    if (l->proc->scopes[l->scope].declarations >= MAX_DECLARATION_SCOPES) {
+        mark_hides(l, l->scope, hides);
+        return;
+    }
+    s32 scope = new_scope(l, pos, hides);
+    l->proc->scopes[scope].of_declaration = true;
+    l->proc->scopes[scope].declarations++;
+    place(l, pos, scope);
+}
+
+// Whether a local's declaration on line `line`, the code after it on line
+// `next`, is declared before its line's code rather than at its own end
+// (start_scope): when that code is on its line too, up to its block's '}'.
+// A line in two scopes has two entries in CodeView's line table, and cdb
+// then refuses a breakpoint on it. At a debugger's smallest step, a line,
+// no stop tells the difference. lower_statements starts the scope, before
+// the line's first statement. A name that hides one a debugger shows is
+// still declared at the end, or a debugger stopped at the line would show it
+// in place of the one its value reads.
+static bool declares_at_line(s32 line, s32 next, Ir_Hides hides) { return hides != HIDES_SHOWN && next == line; }
 
 // The hidden result pointer local `var` lives at, when it's one the
 // procedure being lowered returns in a result's memory (Returned_Local);
@@ -906,27 +966,107 @@ static void add_constant(Lowering *l, Ast_Const *c, s32 scope) {
     if (in_memory) array_add(&l->pending_constants, Pending_Constant{scope < 0 ? nullptr : l->proc, index, c});
 }
 
+// Whether what scope `scope` declares is visible in the current scope: it's
+// that one or one around it, or -1, every one's. A scope comes after those
+// around it. *at, the current scope at first, is where the search for the
+// name's last declaration ended, for the one before it to go on from:
+// climbing from the current scope for each, up to a thousand scopes, would
+// take most of the compiler's time when a name is declared in many blocks.
+// None between the two is missed: when a scope still open had a name
+// declared in it, each declared after that was in a later scope, or in one
+// around it, which is open too, so the search ended there.
+static bool in_scope(Lowering *l, s32 scope, s32 *at) {
+    while (*at > scope) *at = l->proc->scopes[*at].parent;
+    return *at == scope;
+}
+
 // Whether a local or a constant named `name`, declared here, hides a name
 // a debugger shows here: a global variable, a top-level constant, a
 // procedure, a parameter, or a local or a constant of the current scope or
 // of one around it (one of a block that has ended is visible no more).
-// Such a declaration starts a scope of its own (lower_statement_body says
-// why). Any procedure's name counts, though a debugger knows some by no such
-// name (a #compiler one has no code, a foreign one may have another C name:
+// A constant's declaration that does starts a scope of its own. Any
+// procedure's name counts, though a debugger knows some by no such name (a
+// #compiler one has no code, a foreign one may have another C name:
 // Preload's __free is C's free): a scope that hides nothing is harmless. On
 // demand, a global or a procedure no body has used yet isn't seen, nor any
-// constant, which that lowering doesn't record; that changes only the scopes,
-// which a compile-time module, never compiled, gives no debugger.
+// constant, which that lowering doesn't record; that changes only the
+// scopes, which a compile-time module, never compiled, gives no debugger.
 static bool hides_a_name(Lowering *l, String name) {
     if (table_get(&l->shown_names, name)) return true;
-    for (s64 i = 0; i < l->proc->vars.count; i++) {
+    s32 at = l->scope;
+    for (s64 i = l->proc->vars.count - 1; i >= 0; i--) {
         Ir_Var *v = &l->proc->vars[i];
-        if (!string_eq(v->name, name)) continue;
-        for (s32 scope = l->scope; scope >= 0; scope = l->proc->scopes[scope].parent) {
-            if (scope == v->scope) return true;
-        }
+        if (string_eq(v->name, name) && in_scope(l, v->scope, &at)) return true;
     }
     return false;
+}
+
+// Whether a name declared here hides one the program can use here as a
+// value, or call, that a debugger shows nothing by (Lowering.unshown): it
+// would show the hiding one for it.
+static bool hides_an_unshown(Lowering *l, String name) {
+    if (table_get(&l->unshown_names, name)) return true;
+    s32 at = l->scope;
+    for (s64 i = l->unshown.count - 1; i >= 0; i--) {
+        Unshown_Name *u = &l->unshown[i];
+        if (string_eq(u->name, name) && in_scope(l, u->scope, &at)) return true;
+    }
+    return false;
+}
+
+// What a name declared here hides (ir.h's Ir_Hides). A type's name or a
+// generic procedure's doesn't count: it stands for no value a debugger
+// could show wrong.
+static Ir_Hides name_hides(Lowering *l, String name) {
+    if (hides_a_name(l, name)) return HIDES_SHOWN;
+    return hides_an_unshown(l, name) ? HIDES_UNSHOWN : HIDES_NOTHING;
+}
+
+// What the names of local declaration `s`, an Ast_Var or an Ast_Multi_Var,
+// hide: the most any of them does.
+static Ir_Hides declaration_hides(Lowering *l, Ast *s) {
+    if (s->kind == AST_VAR) return name_hides(l, ((Ast_Var *)s)->name);
+    Ast_Multi_Var *multi = (Ast_Multi_Var *)s;
+    Ir_Hides most = HIDES_NOTHING;
+    for (s64 i = 0; i < multi->vars.count; i++) {
+        Ir_Hides hides = name_hides(l, multi->vars[i]->name);
+        if (most < hides) most = hides;
+    }
+    return most;
+}
+
+// The fields of struct t a body names directly through a using parameter
+// (spec 3.21), into Lowering.unshown: its own, its anonymous members' and,
+// through its using fields, those of the structs they hold or point at.
+// `seen` lists the structs met, since a using field may lead back to one.
+static void add_using_names(Lowering *l, Type *t, Array<Type *> *seen) {
+    if (type_is_pointer(t)) t = t->pointee;
+    for (s64 i = 0; i < seen->count; i++) {
+        if ((*seen)[i] == t) return;
+    }
+    array_add(seen, t);
+    for (s64 i = 0; i < t->fields.count; i++) {
+        Type_Field *field = &t->fields[i];
+        if (field->name.count) array_add(&l->unshown, Unshown_Name{field->name, -1});
+        if (field->type && (field->is_using || !field->name.count)) add_using_names(l, field->type, seen);
+    }
+}
+
+// The names procedure `source` can use in its body that a debugger shows
+// nothing by, into Lowering.unshown, but its body's own.
+static void add_unshown_names(Lowering *l, Ast_Proc *source) {
+    l->unshown.count = 0;
+    Array<Type *> seen = {};
+    for (s64 i = 0; i < source->params.count; i++) {
+        if (source->params[i]->is_using) add_using_names(l, source->params[i]->type, &seen);
+    }
+    array_free(&seen);
+    for (s64 i = 0; source->instance && i < source->instance->bindings.count; i++) {
+        Ast *binding = source->instance->bindings[i];
+        if (binding->kind == AST_CONST) {
+            array_add(&l->unshown, Unshown_Name{((Ast_Const *)binding)->name, -1});
+        }
+    }
 }
 
 // A constant of IR type t; its value's number. The checker keeps an
@@ -3818,20 +3958,34 @@ static void lower_block(Lowering *l, Ast_Block *block, Ast_Proc *source);
 static void lower_statements(Lowering *l, Ast_Block *block, Ast_Proc *source);
 static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source);
 static Position statement_position(Ast *s);
+static bool first_code_position(Ast_Block *block, s64 from, Position *at);
 static void leave_block(Lowering *l, s64 mark, Ast_Proc *source);
+
+// The scope a copy of `d`, lowered at the current block, is made in: the
+// current one, the way out's, so that a debugger stopped in the copy shows
+// every local it shows at the way out, and the code of the blocks and the
+// declarations' scopes the way out leaves stays in one piece, which is all
+// CodeView can describe. But the deferred code reads the names of the scope
+// the defer was reached in, so the copy is outside every scope between them
+// that hides one: that scope's code is then in pieces around the copy, and
+// cdb shows its variables in the scope around it (spec 10.7).
+static s32 scope_of_copy(Lowering *l, Deferred d) {
+    s32 outside = l->scope;
+    for (s32 scope = l->scope; scope != d.scope; scope = l->proc->scopes[scope].parent) {
+        RIG_ASSERT(scope >= 0);  // the way out is inside the defer's scope
+        if (l->proc->scopes[scope].hides != HIDES_NOTHING) outside = l->proc->scopes[scope].parent;
+    }
+    return outside;
+}
 
 // One copy of a deferred statement (spec 6.12), lowered at the current
 // block, where a way out of the defer's block is taken. It's a scope of its
-// own, at the statement's position, inside the scope the defer was reached
-// in: so the locals of each copy are variables of their own, which a
-// debugger shows inside it, and its instructions are at their own lines. A
-// deferred block's statements go straight into that scope, which stands for
-// the block's own. The copy is a block of its own for defer, too: the
-// defers it reaches run at its end (leave_block). Its scope isn't inside
-// the blocks a return, break or continue leaves, so a name one of them
-// hides is, in a debugger, the one the deferred code reads; but their code
-// is then in pieces around the copy, which CodeView can't describe, and
-// cdb shows their variables in the block around them (spec 10.7). A copy
+// own, at the statement's position, inside the way out's or one around it
+// (scope_of_copy): so the locals of each copy are variables of their own,
+// which a debugger shows inside it, and its instructions are at their own
+// lines. A deferred block's statements go straight into that scope, which
+// stands for the block's own. The copy is a block of its own for defer,
+// too: the defers it reaches run at its end (leave_block). A copy
 // after the first is `repeating`, and doesn't report lowering's error again,
 // nor do the copies of the defers it reaches. The copy runs with the context
 // current where the defer was reached (spec 6.13): a push_context is
@@ -3841,8 +3995,9 @@ static void leave_block(Lowering *l, s64 mark, Ast_Proc *source);
 static void lower_deferred(Lowering *l, Deferred d, Ast_Proc *source) {
     Ast *statement = d.defer->statement;
     Position at = statement_position(statement);
-    place(l, at, d.scope);
+    place(l, at, scope_of_copy(l, d));
     l->scope = new_scope(l, at);
+    l->proc->scopes[l->scope].reached = d.scope;
     l->context = d.context;
     bool repeating = l->repeating;
     l->repeating = repeating || d.copied;
@@ -3885,8 +4040,8 @@ static void lower_defers(Lowering *l, s64 down_to, Ast_Proc *source) {
         // move the list (they're gone again when the copy ends).
         lower_deferred(l, l->defers[i], source);
         l->defers[i].copied = true;
+        place(l, pos, scope);
     }
-    place(l, pos, scope);
     l->context = context;
 }
 
@@ -3902,7 +4057,7 @@ static void leave_block(Lowering *l, s64 mark, Ast_Proc *source) {
 // A block that's a scope of its own (ir.h's "Debug information"): a block
 // statement, an if's or an else's, or a switch's case. Its statements run
 // in a new scope inside the current one, starting at its '{', a case's at
-// its `case` (and in those its hiding declarations start inside it:
+// its `case` (and in those its declarations start inside it:
 // lower_statement_body); then its defers, if control gets to its end
 // (leave_block); then the current scope is the one around it again.
 static void lower_scoped_block(Lowering *l, Ast_Block *block, Ast_Proc *source) {
@@ -3923,10 +4078,11 @@ static void lower_scoped_block(Lowering *l, Ast_Block *block, Ast_Proc *source) 
 // lower_scoped_block makes one, and a new slot there holds that address,
 // the current context (Lowering.context) while the block is lowered: for
 // a debugger, a variable context of the block's scope, artificial, at the
-// keyword. A #c_call procedure's only context is such a slot. The block's
-// defers run at its end with the block's context (leave_block,
-// lower_deferred). Then the context is the one around again, however the
-// block is left: the push is lexical, so nothing is undone at run time.
+// keyword, hiding the one around. A #c_call procedure's only context is
+// such a slot. The block's defers run at its end with the block's context
+// (leave_block, lower_deferred). Then the context is the one around again,
+// however the block is left: the push is lexical, so nothing is undone at
+// run time.
 //
 //     push_context c { use(); }      (c a local, its slot %4; main's context %2)
 //     %6 = local ptr
@@ -3938,7 +4094,7 @@ static void lower_push_context(Lowering *l, Ast_Push_Context *push, Ast_Proc *so
     s32 address = lower_value_address(l, push->context, push->is_place);
     s32 outer = l->scope, outer_context = l->context;
     s64 mark = l->defers.count;
-    place(l, push->pos, new_scope(l, push->block->pos));
+    place(l, push->pos, new_scope(l, push->block->pos, HIDES_SHOWN));
     s32 slot = emit(l, IR_LOCAL, IR_PTR)->result;
     emit_store(l, IR_PTR, address, slot);
     add_context_var(l, push->pos, l->scope, slot, 0);
@@ -4104,17 +4260,17 @@ static s32 emit_no_case(Lowering *l, Ast_Switch *s, Type *t, s32 value) {
     return fail;
 }
 
-// Where the first of a block's statements that has code of its own is
-// (statement_position), into `at`: a defer, a constant and an #if add none
-// (lower_statement_body), but an #if's taken branch may. False, `at`
-// untouched, when none has.
-static bool first_code_position(Ast_Block *block, Position *at) {
-    for (s64 i = 0; i < block->statements.count; i++) {
+// Where the first of a block's statements, from statement `from` on, that
+// has code of its own is (statement_position), into `at`: a defer, a
+// constant and an #if add none (lower_statement_body), but an #if's taken
+// branch may. False, `at` untouched, when none has.
+static bool first_code_position(Ast_Block *block, s64 from, Position *at) {
+    for (s64 i = from; i < block->statements.count; i++) {
         Ast *s = block->statements[i];
         if (s->kind == AST_DEFER || s->kind == AST_CONST) continue;
         if (s->kind == AST_IF_DIRECTIVE) {
             Ast_Block *taken = ((Ast_If_Directive *)s)->taken;
-            if (taken && first_code_position(taken, at)) return true;
+            if (taken && first_code_position(taken, 0, at)) return true;
             continue;
         }
         *at = statement_position(s);
@@ -4149,9 +4305,9 @@ static void lower_tagged_case(Lowering *l, Ast_Case *k, s32 slot, Ast_Proc *sour
     s32 outer = l->scope;
     s64 mark = l->defers.count;
     Ast_Block *block = k->block;
-    l->scope = new_scope(l, block->pos);
+    l->scope = new_scope(l, block->pos, name_hides(l, k->it->name));
     Position at = block->end;  // the switch's '}', when no statement has code
-    first_code_position(block, &at);
+    first_code_position(block, 0, &at);
     place(l, at, l->scope);
     s32 member = emit_load(l, IR_PTR, slot);
     Ast_Var *it = k->it;
@@ -4361,6 +4517,7 @@ static Loop lower_loop_body(Lowering *l, Ast *loop, Ast_Block *body, Ast_Proc *s
     s32 scope = l->scope;
     s64 mark = l->defers.count;
     array_add(&l->loops, Loop{loop, {}, {}, mark});
+    l->proc->scopes[scope].of_loop = true;
     lower_block(l, body, source);
     leave_block(l, mark, source);
     Loop done = l->loops[l->loops.count - 1];
@@ -4416,6 +4573,14 @@ static void lower_while(Lowering *l, Ast_While *loop, Ast_Proc *source) {
     finish_loop(l, &lowered, exit, test);
     l->block = exit;
     place(l, loop->pos, outer);
+}
+
+// A for's scope (below), whose iterator and it_index may hide an outer
+// loop's.
+static s32 new_for_scope(Lowering *l, Ast_For *loop) {
+    s32 scope = new_scope(l, loop->pos, name_hides(l, loop->iterator->name));
+    mark_hides(l, scope, name_hides(l, loop->index->name));
+    return scope;
 }
 
 // for first..last { B }, with it from first to last, both included, and
@@ -4483,7 +4648,7 @@ static void lower_while(Lowering *l, Ast_While *loop, Ast_Proc *source) {
 // shows it and it_index.
 static void lower_for_sequence(Lowering *l, Ast_For *loop, Ast_Proc *source) {
     s32 outer = l->scope;
-    s32 scope = new_scope(l, loop->pos);
+    s32 scope = new_for_scope(l, loop);
     Ast *sequence = loop->sequence;
     Type *t = sequence->type, *element = t->element;  // a string's element is u8
     s32 base = lower_expr(l, sequence);
@@ -4544,7 +4709,7 @@ static void lower_for(Lowering *l, Ast_For *loop, Ast_Proc *source) {
         return;
     }
     s32 outer = l->scope;
-    s32 scope = new_scope(l, loop->pos);
+    s32 scope = new_for_scope(l, loop);
     Type *t = loop->iterator->type;
     Ir_Type type = ir_type_of(t);
     s32 first = lower_value(l, loop->first, t);
@@ -4634,13 +4799,11 @@ static void lower_jump(Lowering *l, Ast_Jump *jump, Ast_Proc *source) {
 //                                %5 = call @split(%3, %4)  (w's slot, its result pointer)
 //                                store i1 %5, %2
 //
-// When one of the names hides a name a debugger shows (hides_a_name),
-// they're all in a scope of their own from the stores on, as a single
-// declaration is (lower_statement_body).
+// All the names are in the one scope the declaration starts, after the
+// stores, as a single declaration's name is (lower_statement_body).
 static void lower_multi_var(Lowering *l, Ast_Multi_Var *multi) {
     Position at = l->pos;
-    bool hides = false;
-    for (s64 i = 0; i < multi->vars.count; i++) hides = hides || hides_a_name(l, multi->vars[i]->name);
+    Ir_Hides hides = declaration_hides(l, multi);
     Array<s32> slots = {}, into = {};
     for (s64 i = 0; i < multi->vars.count; i++) {
         Ast_Var *var = multi->vars[i];
@@ -4652,12 +4815,12 @@ static void lower_multi_var(Lowering *l, Ast_Multi_Var *multi) {
     }
     Array<s32> results = {};
     lower_call_results(l, (Ast_Call *)multi->value, &results, -1, into.data);  // the checker made sure it's such a call
-    if (hides) place(l, at, new_scope(l, at));
-    for (s64 i = 0; i < multi->vars.count; i++) add_local_var(l, multi->vars[i], slots[i], l->scope);
     for (s64 i = 0; i < multi->vars.count; i++) {
         if (into[i] >= 0 && results[i] == slots[i]) continue;  // there already
         emit_put(l, multi->vars[i]->type, results[i], slots[i]);
     }
+    if (!declares_at_line(at.line, l->next_line, hides)) start_scope(l, at, hides);
+    for (s64 i = 0; i < multi->vars.count; i++) add_local_var(l, multi->vars[i], slots[i], l->scope);
     array_free(&results);
     array_free(&into);
     array_free(&slots);
@@ -4737,20 +4900,19 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
     l->pos = statement_position(s);
     switch (s->kind) {
     case AST_VAR: {
-        // A declaration that hides a name a debugger shows (a global, a
-        // parameter, an outer local, a constant, a procedure: hides_a_name)
-        // hides it only from its own end (spec 4.7), but a debugger shows a
-        // scope's variables wherever the scope is, all of it. So such a
-        // declaration starts a scope of its own inside the current one
-        // (rustc starts one at every let), made current until the end of the
-        // block (whose lowering then puts the scope around it back), and the
-        // variable is declared in it. Its initializer is lowered first, in
-        // the scope around: it may read the name it hides (x := x + 1), and
-        // before the store, a debugger shows the outer variable. A
-        // declaration hiding nothing is in the block's scope, as in C.
+        // A name is visible from its declaration's end (spec 4.7), but a
+        // debugger shows a scope's variables wherever the scope is, all of
+        // it. So a declaration starts a scope of its own inside the current
+        // one (start_scope), as rustc starts one at every let, current until
+        // the end of the block (whose lowering then puts the scope around it
+        // back), and the variable is declared in it. All of the
+        // declaration's code comes first, in the scope around: its
+        // initializer may read a name it hides (x := x + 1), and until the
+        // store the variable's memory holds whatever was there before. One
+        // with more code after it on its line is declared before the line
+        // (declares_at_line): its scope is current already.
         Ast_Var *var = (Ast_Var *)s;
         Position at = l->pos;
-        bool hides = hides_a_name(l, var->name);
         // A local the procedure returns in a result's memory
         // (find_returned_locals) has no slot of its own: its slot is that
         // result's pointer, %k, zeroed, or given its value or its call's
@@ -4774,13 +4936,14 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
         } else if (var->value) {
             value = lower_value(l, var->value, var->type);
         }
-        if (hides) place(l, at, new_scope(l, at));
-        add_local_var(l, var, slot, l->scope);
         if (var->value && !in_place) {
             emit_put(l, var->type, value, slot);
         } else if (!var->value && !var->is_uninitialized) {
             emit_zero(l, var->type, slot);
         }
+        Ir_Hides hides = declaration_hides(l, var);
+        if (!declares_at_line(at.line, l->next_line, hides)) start_scope(l, at, hides);
+        add_local_var(l, var, slot, l->scope);
         break;
     }
     // No code here: a number's, a bool's or a null pointer's uses are
@@ -4790,12 +4953,13 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
     // reads its bytes (constant_global), or, when no code reads them, after
     // every body (resolve_constant_globals). The constant is recorded for a
     // debugger (add_constant) in its block's scope (Lowering.block_scope),
-    // even after a hiding declaration began one inside it: it needs no code
+    // even after a declaration began one inside it: it needs no code
     // here, and a debugger shows it wherever the block has code, where the
-    // hiding scope may have none (when nothing but constants follows). One
-    // naming a procedure isn't recorded (is_shown_constant). One that hides
-    // a name a debugger shows is in a scope of its own from here to the
-    // block's end, as a variable that hides one is (above), one naming a
+    // declaration's scope may have none (when nothing but constants
+    // follows). One naming a procedure isn't recorded (is_shown_constant),
+    // only its name kept, for name_hides.
+    // One that hides a name a debugger shows is in a scope of its own from
+    // here to the block's end, as a variable is (above), one naming a
     // procedure too, as its address (add_constant): else a debugger would
     // show the name it hides. Once the block's code can't go on (its IR
     // block has ended, as after a return, a break or a continue, or a block
@@ -4807,8 +4971,9 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
         if (constant->alias) break;
         if (!hides_a_name(l, constant->name)) {
             if (is_shown_constant(constant)) add_constant(l, constant, l->block_scope);
+            if (constant->proc) array_add(&l->unshown, Unshown_Name{constant->name, l->block_scope});
         } else if (!has_ended(l, l->block)) {
-            place(l, l->pos, new_scope(l, l->pos));
+            start_scope(l, l->pos, HIDES_SHOWN);
             add_constant(l, constant, l->scope);
         }
         break;
@@ -4912,7 +5077,7 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
         // current scope (no lower_scoped_block: an #if makes no scope, ir.h's
         // "Debug information"). Nothing is at the '#if' itself: a debugger
         // stops at the taken statements alone, so at the #if's line only when
-        // the branch shares it (#if C { return 1; }). A hiding declaration in
+        // the branch shares it (#if C { return 1; }). A declaration in
         // the branch starts a scope that lasts to the end of the enclosing
         // block, as its name does; a defer in it is the enclosing block's
         // too, run when that block is left (spec 6.12: the branch takes no
@@ -4952,6 +5117,30 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
     l->held.count = mark;
 }
 
+// The line of the code after statement i of `block`: that of the next
+// statement with any, or, after the last, end_line.
+static s32 line_after(Ast_Block *block, s64 i, s32 end_line) {
+    Position next;
+    return first_code_position(block, i + 1, &next) ? next.line : end_line;
+}
+
+// Whether a declaration on the line statement i of `block` begins, that
+// statement's or one after it, is declared before its line's code
+// (declares_at_line); then what those that are hide, the most, into *hides.
+static bool line_declares(Lowering *l, Ast_Block *block, s64 i, s32 end_line, Ir_Hides *hides) {
+    s32 line = statement_position(block->statements[i]).line;
+    bool declares = false;
+    for (; i < block->statements.count && statement_position(block->statements[i]).line == line; i++) {
+        Ast *s = block->statements[i];
+        if ((s->kind != AST_VAR && s->kind != AST_MULTI_VAR) || line_after(block, i, end_line) != line) continue;
+        Ir_Hides its = declaration_hides(l, s);
+        if (!declares_at_line(line, line, its)) continue;
+        declares = true;
+        if (*hides < its) *hides = its;
+    }
+    return declares;
+}
+
 // The block's statements in order. Once the IR block has ended (as after a
 // return, a break or a continue, or after a block, an if or a push_context
 // that always ends in one: lower_scoped_block, lower_if and
@@ -4965,12 +5154,51 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
 // block. A nested block's constants aren't lowered: that block's scope has no
 // code for a debugger to stop in. A taken #if branch's statements are lowered
 // this way alone, in the block around it (lower_statement_body).
+//
+// A declaration needs the line of the code after it (declares_at_line),
+// l->next_line: as this is called, that of the code after the block's
+// statements, its '}' (lower_block) or what follows the #if. The scope of
+// those declared before their line's code starts here, before the line's
+// first statement with code, unless the line has code already, as after a
+// block's '{' on it: then they're declared in the current scope, which that
+// code is in or around. A line is looked at once, at that statement: at each
+// of its statements, a line of many would take time that grows with their
+// square.
 static void lower_statements(Lowering *l, Ast_Block *block, Ast_Proc *source) {
+    s32 end_line = l->next_line;
+    s32 line = 0;  // the last one looked at: a statement with code began on it
     for (s64 i = 0; i < block->statements.count; i++) {
         Ast *s = block->statements[i];
         bool may_hold_constants = s->kind == AST_CONST || s->kind == AST_IF_DIRECTIVE;
         if (ir_block_has_ended(l->proc, l->block) && !may_hold_constants) continue;
+        Position at = statement_position(s);
+        if (!may_hold_constants && s->kind != AST_DEFER && at.line != line) {
+            line = at.line;
+            Ir_Hides hides = HIDES_NOTHING;
+            if (line_declares(l, block, i, end_line, &hides)) {
+                if (l->last_line != line) start_scope(l, at, hides);
+                else mark_hides(l, l->scope, hides);
+            }
+        }
+        if (s->kind == AST_VAR || s->kind == AST_MULTI_VAR || s->kind == AST_IF_DIRECTIVE) {
+            l->next_line = line_after(block, i, end_line);
+        }
         lower_statement(l, s, source);
+    }
+}
+
+// Marks the block's scope, the current one, when it declares a constant that
+// hides a name a debugger doesn't show (name_hides): a debugger shows such a
+// constant over the whole block, so also in a copy of deferred code at a way
+// out before it. (One that hides a name it shows is in a scope of its own.)
+static void mark_constants(Lowering *l, Ast_Block *block) {
+    for (s64 i = 0; i < block->statements.count; i++) {
+        Ast *s = block->statements[i];
+        if (s->kind == AST_IF_DIRECTIVE && ((Ast_If_Directive *)s)->taken) {
+            mark_constants(l, ((Ast_If_Directive *)s)->taken);
+        }
+        if (s->kind != AST_CONST || !is_shown_constant((Ast_Const *)s)) continue;
+        if (name_hides(l, ((Ast_Const *)s)->name) == HIDES_UNSHOWN) mark_hides(l, l->scope, HIDES_UNSHOWN);
     }
 }
 
@@ -4979,6 +5207,8 @@ static void lower_statements(Lowering *l, Ast_Block *block, Ast_Proc *source) {
 static void lower_block(Lowering *l, Ast_Block *block, Ast_Proc *source) {
     s32 outer = l->block_scope;
     l->block_scope = l->scope;
+    l->next_line = block->end.line;
+    mark_constants(l, block);
     lower_statements(l, block, source);
     l->block_scope = outer;
 }
@@ -6390,6 +6620,7 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     l->temporaries.count = 0;
     l->held.count = 0;
     l->defers.count = 0;
+    add_unshown_names(l, source);
     l->checking_bounds = l->bounds_checks && !source->no_bounds_checks;
     l->is_entry = source->is_program_main;
     // An error found here in an instance's body (spec 7.11) is followed by
@@ -6502,6 +6733,7 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     if (from == CONTEXT_STARTUP) emit_startup_context(l, !is_run && takes_command_line(l, source), source->pos);
     find_returned_locals(l, source);
     place(l, source->body->pos, body_scope);
+    l->last_line = l->pos.line;
     lower_block(l, source->body, source);
     if (!ir_block_has_ended(l->proc, l->block)) {
         // Control reaches the '}', where its return is. The checker made
@@ -6510,7 +6742,7 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
         // body's defers (spec 6.12); none before an unreachable, which no
         // run of the procedure gets to.
         if (!source->results.count) lower_defers(l, 0, source);
-        place(l, source->body->end, l->scope);  // the body's, or one a hiding declaration began
+        place(l, source->body->end, l->scope);  // the body's, or the last one a declaration began
         if (l->is_entry) {
             emit_entry_return(l);
         } else {
@@ -6535,6 +6767,8 @@ static void release_lowering(Lowering *l) {
     table_free(&l->symbols);
     table_free(&l->symbols_taken);
     table_free(&l->shown_names);
+    table_free(&l->unshown_names);
+    array_free(&l->unshown);
     table_free(&l->literal_globals);
     table_free(&l->constant_globals);
     table_free(&l->used_foreign);
@@ -6657,7 +6891,10 @@ Ir_Module *ir_lower(Ast_File *f, Diagnostics *d, Arena *a, bool bounds_checks, T
     }
     for (s64 i = 0; i < f->globals.count; i++) {
         Ast *g = f->globals[i];
-        if (g->kind == AST_CONST && is_shown_constant((Ast_Const *)g)) add_constant(&l, (Ast_Const *)g, -1);
+        if (g->kind != AST_CONST) continue;
+        Ast_Const *constant = (Ast_Const *)g;
+        if (is_shown_constant(constant)) add_constant(&l, constant, -1);
+        if (constant->proc) table_put(&l.unshown_names, constant->name, true);
     }
 
     // Every procedure first, so a call can name one declared later, each

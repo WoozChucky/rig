@@ -1,0 +1,47 @@
+// A debugger shows a local from its declaration's end on (bin/run-tests
+// runs it under gdb with declarations.gdb and under cdb with
+// declarations.cdb): at a line before it, or at its own, whose code makes
+// its value, it isn't listed, and after it, it is, with its value (spec
+// 10.7). In `half`, a deferred statement frees p's memory at both returns:
+// there p and x are shown, and y, which no code has reached at the first,
+// at the second only. In main, a declaration of two locals, one with no
+// initializer, which is zero, and loops: gdb stops at a `while` line at
+// each of its tests, though what its body declares is in blocks inside the
+// loop's, also in a loop right after another; lldb, on arm64, also at the jump in.
+malloc :: (n: u64) -> *u8 #foreign libc;
+free :: (p: *u8) #foreign libc;
+putchar :: (c: s32) -> s32 #foreign libc;
+
+half :: (n: int) -> int {
+    p := malloc(8);
+    defer free(p);
+    x := n / 2;
+    if x == 0 {
+        return -1;
+    }
+    y := x * 10;
+    return y;
+}
+
+both :: (n: int) -> int, int {
+    return n, n * 2;
+}
+
+main :: () {
+    putchar(97);
+    h := half(1);
+    k := half(6);
+    a, b := both(k);
+    zero: int;
+    sum := a + b;
+    i := 0;
+    while i < 2 {
+        w := i * 7;
+        i += 1;
+    }
+    while i < 4 {
+        v := i + sum;
+        i += 1;
+    }
+    putchar(10);
+}

@@ -1,5 +1,5 @@
-defer_return`main at defer_return.rig:19
--> 19
+defer_return`main at defer_return.rig:20
+-> 20
 defer putchar(97);
 (long) a = 1
 (long) $0 = 12

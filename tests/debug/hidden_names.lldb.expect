@@ -1,0 +1,60 @@
+hidden_names`grow(context=0x
+n=11) at hidden_names.rig:20
+-> 20
+while x < 13 {
+(long) x = 11
+hidden_names`grow(context=0x
+n=11) at hidden_names.rig:20
+-> 20
+while x < 13 {
+(long) x = 11
+hidden_names`grow(context=0x
+n=11) at hidden_names.rig:20
+-> 20
+while x < 13 {
+(long) x = 12
+= 12
+hidden_names`grow(context=0x
+n=11) at hidden_names.rig:20
+-> 20
+while x < 13 {
+(long) x = 13
+= 13
+hidden_names`leave(context=0x
+n=1) at hidden_names.rig:30
+-> 30
+defer putchar(cast(s32) (64 + x));
+use of undeclared identifier 'x'
+hidden_names`count at hidden_names.rig:42
+-> 42
+while g < 3 {
+= 0
+hidden_names`count at hidden_names.rig:42
+-> 42
+while g < 3 {
+= 0
+hidden_names`count at hidden_names.rig:42
+-> 42
+while g < 3 {
+= 1
+hidden_names`count at hidden_names.rig:42
+-> 42
+while g < 3 {
+= 2
+hidden_names`count at hidden_names.rig:42
+-> 42
+while g < 3 {
+= 3
+hidden_names`main at hidden_names.rig:52
+-> 52
+putchar(68);
+use of undeclared identifier 'late'
+hidden_names`main at hidden_names.rig:53
+-> 53
+putchar(69); late := n; putchar(cast(s32) (57 + late));
+hidden_names`main at hidden_names.rig:54
+-> 54
+(long) late = 13
+!(long) x = 10
+!(long) y =
+!(long) x = 500

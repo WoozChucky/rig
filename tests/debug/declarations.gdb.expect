@@ -1,0 +1,77 @@
+main () at
+declarations.rig:31
+putchar(97);
+context = 0x
+No matching locals.
+half (context=0x
+n=1) at
+declarations.rig:16
+p := malloc(8);
+No locals.
+if x == 0 {
+x = 0
+p = 0x
+half (context=0x
+n=1) at
+declarations.rig:17
+defer free(p);
+x = 0
+p = 0x
+No matching locals.
+half (context=0x
+n=6) at
+declarations.rig:16
+p := malloc(8);
+No locals.
+declarations.rig:22
+y := x * 10;
+x = 3
+p = 0x
+return y;
+y = 30
+x = 3
+p = 0x
+half (context=0x
+n=6) at
+declarations.rig:17
+defer free(p);
+y = 30
+x = 3
+p = 0x
+main () at
+declarations.rig:34
+a, b := both(k);
+k = 30
+h = -1
+zero: int;
+a = 30
+b = 60
+k = 30
+sum := a + b;
+zero = 0
+a = 30
+main () at
+declarations.rig:39
+w := i * 7;
+i = 0
+No matching locals.
+i += 1;
+w = 0
+main () at
+declarations.rig:39
+i += 1;
+w = 7
+main () at
+declarations.rig:42
+while i < 4 {
+= 2
+main () at
+declarations.rig:42
+while i < 4 {
+= 3
+main () at
+declarations.rig:42
+while i < 4 {
+= 4
+!v =
+!.debug_names not created by gdb

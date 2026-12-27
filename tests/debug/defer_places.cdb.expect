@@ -1,0 +1,12 @@
+26:     q := n * 3;
+27:     return q;
+15:         putchar(10);
+int64 0n9
+16:         t := id(p);
+Couldn't resolve error at 't'
+Couldn't resolve error at 'u'
+17:         u := t * 2;
+int64 0n3
+Couldn't resolve error at 'u'
+18:         putchar(cast(s32) (64 + u));
+int64 0n6

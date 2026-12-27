@@ -5,7 +5,9 @@
 // one result$ points at (spec 10.4, issue #274), here main's q. gdb shows
 // p by value, as any local, its address result$, and cdb as a pointer to
 // it, result$ itself, as it shows a struct parameter (spec 10.7); on both,
-// what a debugger writes into p is in main's q while make still runs.
+// what a debugger writes into p is in main's q while make still runs. q is
+// declared once make has returned: gdb shows it then, and cdb already from
+// the caller's frame, whose next instruction is in q's scope.
 
 // 32 bytes, so C and Rig return it in memory on both systems.
 Pair :: struct { a: int; b: int; c: int; d: int; }

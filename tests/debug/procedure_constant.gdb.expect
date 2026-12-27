@@ -10,8 +10,8 @@ type = int (*)(struct Context *, int, int)
 OP = 0x
 <add>
 y = 6
-context = 0x
 x = 5
+context = 0x
 $3 = 3
 procedure_constant.rig:18
 x += OP;

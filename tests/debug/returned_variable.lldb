@@ -1,8 +1,8 @@
-breakpoint set --file returned_variable.rig --line 18
+breakpoint set --file returned_variable.rig --line 20
 run
 frame variable --no-args
 expression -- p.b
 expression -- &p == result$
 expression -- p.c = 42
-up
+finish
 expression -- q

@@ -1,37 +1,37 @@
 make (result$=0x
 context=0x
 n=5) at
-aggregates.rig:20
+aggregates.rig:22
 p := Pair.{n, n + 1};
 $1 = (struct Pair *) 0x
 main () at
-aggregates.rig:51
+aggregates.rig:53
 l := little(7);
 $2 = {a = 5, b = 6}
 little (result$=0x
 context=0x
 n=7) at
-aggregates.rig:25
+aggregates.rig:27
 main () at
-aggregates.rig:52
+aggregates.rig:54
 w := name(1);
 name (result$=0x
 context=0x
 n=1) at
-aggregates.rig:30
+aggregates.rig:32
 main () at
-aggregates.rig:53
+aggregates.rig:55
 b := both(3);
 both (result$=0x
 context=0x
 n=3) at
-aggregates.rig:35
+aggregates.rig:37
 main () at
-aggregates.rig:54
+aggregates.rig:56
 s := sum(q);
 sum (context=0x
 p=0x
-aggregates.rig:40
+aggregates.rig:42
 s := p.a + p.b;
 context = 0x
 p = 0x
@@ -43,37 +43,37 @@ type = void (struct Pair *, struct Context *, int)
 type = int (struct Context *, struct Pair *)
 type = void (int (*)[2], struct Context *, int)
 main () at
-aggregates.rig:54
+aggregates.rig:56
 $7 = 11
 $8 = void
 $9 = {a = 7, b = 8}
 $10 = void
 $11 = {4, 8}
+pairs (result$1=0x
+result$2=0x
+context=0x
+n=2) at
+aggregates.rig:70
+#0  pairs (result$1=0x
+split (result$=0x
+context=0x
+n=4) at
+aggregates.rig:75
+#0  split (result$=0x
 words (context=0x
 ) at
-aggregates.rig:64
+aggregates.rig:66
 total := new + this;
 $12 = 1
 $13 = 2
 $14 = 6
 main () at
-aggregates.rig:56
+aggregates.rig:60
 $15 = void
 $16 = {a = 3, b = 4}
 $17 = {a = 6, b = 9}
 $18 = 12
 $19 = {a = 4, b = 5}
-pairs (result$1=0x
-result$2=0x
-context=0x
-n=2) at
-aggregates.rig:68
-#0  pairs (result$1=0x
-split (result$=0x
-context=0x
-n=4) at
-aggregates.rig:73
-#0  split (result$=0x
 !Value returned
 !The program being debugged
 !syntax error
