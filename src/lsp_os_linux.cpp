@@ -538,11 +538,11 @@ bool lsp_check_stdio(Lsp_Check_Out **out) {
     gone.sa_handler = lsp_check_parent_gone;
     sigemptyset(&gone.sa_mask);
     if (sigaction(SIGTERM, &gone, nullptr) != 0) return false;
-    // The other signals are the #run's, so the thread that takes this one,
-    // and macOS's that waits for the parent's end, block them. A thread
-    // starts with its creator's mask: they are blocked here first, as one
-    // that blocked them itself could take a signal before it did. The
-    // thread is started last: a server already gone is an error here.
+    // The other signals are the #run's, so the thread that takes this one
+    // blocks them. A thread starts with its creator's mask: they are
+    // blocked here first, as one that blocked them itself could take a
+    // signal before it did. The thread is started last: a server already
+    // gone is an error here.
     sigset_t others, before;
     sigfillset(&others);
     sigdelset(&others, SIGTERM);

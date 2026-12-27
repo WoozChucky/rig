@@ -228,8 +228,10 @@ static int path_rename(const char *from, const char *to, [[maybe_unused]] unsign
 // for a child that has no use once nobody reads it. Linux sends it itself
 // (PR_SET_PDEATHSIG). macOS has no such signal: there a thread of the
 // process waits on a kqueue for the parent's exit (EVFILT_PROC, NOTE_EXIT)
-// and sends it. A parent gone already isn't an error: as with prctl, the
-// caller compares getppid() with the parent it expects afterwards.
+// and sends it. That thread blocks every signal: one sent to the process is
+// for the others, which may block it to take it with sigwait. A parent gone
+// already isn't an error: as with prctl, the caller compares getppid() with
+// the parent it expects afterwards.
 #ifdef __APPLE__
 static int os_parent_end_signal;
 
@@ -261,7 +263,12 @@ static bool os_signal_when_parent_ends(int signal) {
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
     pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    // A thread starts with its creator's mask.
+    sigset_t all, before;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &before);
     int error = pthread_create(&waiter, &attributes, os_wait_for_parent_end, (void *)(intptr_t)queue);
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
     pthread_attr_destroy(&attributes);
     if (error) {
         close(queue);
@@ -1520,12 +1527,13 @@ void os_end_with(const char *message) {
 // the work going on while it flushes, racing the flush and printing past
 // the kill. So a signal sent with kill, to the whole process, comes here on
 // that thread too, as os_run_on_stack's waiting thread blocks every
-// signal, and those of rig lsp-check that wait for its server's end every
-// one but SIGTERM (lsp_check_stdio). A fault inside the flush ends the
-// process with the default action. The default action is put back here too:
-// POSIX leaves it to the system whether SA_RESETHAND does so for SIGILL,
-// and macOS doesn't, so the SIGILL raised here would come back to this
-// handler, again and again.
+// signal, as does macOS's that waits for the parent's end
+// (os_signal_when_parent_ends), and rig lsp-check's that watches its server
+// every one but SIGTERM (lsp_check_stdio). A fault inside the flush ends
+// the process with the default action. The default action is put back here
+// too: POSIX leaves it to the system whether SA_RESETHAND does so for
+// SIGILL, and macOS doesn't, so the SIGILL raised here would come back to
+// this handler, again and again.
 //
 // Once C was left, a stream's lock may be held for good by the thread that
 // left it (thread_start). That thread can still flush them all; on any
