@@ -8,8 +8,8 @@
 #define BUILT_IN(kind, name, size, align, is_signed)                                       \
     {kind,    size,    align,   is_signed, nullptr, {(const u8 *)name, sizeof name - 1}, nullptr, \
      nullptr, {},      nullptr, nullptr,   nullptr, 0,                                    nullptr, \
-     nullptr, nullptr, nullptr, nullptr,   0,       nullptr,                              0,       \
-     false,   false,   nullptr, nullptr,   nullptr, false,                                nullptr, false,   \
+     nullptr, nullptr, {},      nullptr,   0,       nullptr,                              0,       \
+     false,   false,   nullptr, {},        nullptr, false,                                nullptr, false,   \
      false,   nullptr, {},      {},      {},      {},      nullptr, false}
 // The numbers' alignment is their size, as in C on x86-64.
 #define INTEGER(name, size, is_signed) BUILT_IN(TYPE_INTEGER, name, size, size, is_signed)
@@ -28,7 +28,7 @@ static Type integer_types[] = {
 // other.
 Type type_string = {
     TYPE_STRING, 16, 8, false, nullptr, {(const u8 *)"string", 6}, nullptr, nullptr, {}, nullptr, nullptr,
-    &integer_types[4], 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, false, false, nullptr, nullptr,
+    &integer_types[4], 0, nullptr, nullptr, nullptr, {}, nullptr, 0, nullptr, 0, false, false, nullptr, {},
     nullptr, false, nullptr, false, false, nullptr, {}, {}, {}, {}, nullptr, false,
 };
 
@@ -64,7 +64,7 @@ Type type_type = BUILT_IN(TYPE_TYPE, "Type", 8, 8, false);
 // name.
 static Type float_name = {
     TYPE_FLOAT, 4, 4,       false,   nullptr, {(const u8 *)"float", 5}, nullptr, &type_float32, {}, nullptr, nullptr,
-    nullptr,    0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, false, false, nullptr, nullptr,
+    nullptr,    0, nullptr, nullptr, nullptr, {}, nullptr, 0, nullptr, 0, false, false, nullptr, {},
     nullptr,    false, nullptr, false, false, nullptr, {}, {}, {}, {}, nullptr, false,
 };
 
@@ -324,11 +324,13 @@ Type *type_pointer_to(Type *t) {
     return t->pointer;
 }
 
-// The array types of one element are few (one per count a program writes),
-// so a list is enough to find each again.
+// The array types of one element are few in most programs, one per count
+// written, but generated code may have thousands: a hash tree finds each
+// again.
 Type *type_array_of(Type *element, s64 count) {
-    for (Type *t = element->arrays; t; t = t->next_array) {
-        if (t->count == count) return t;
+    Type **at = &element->arrays;
+    for (u64 hash = hash_add(0, (u64)count); *at; at = hash_tree_next((*at)->next_array, &hash)) {
+        if ((*at)->count == count) return *at;
     }
     RIG_ASSERT(count >= 0 && (element->size == 0 || count <= TYPE_MAX_SIZE / element->size));
     Type *t = derived_from(element, TYPE_ARRAY);
@@ -336,8 +338,7 @@ Type *type_array_of(Type *element, s64 count) {
     t->align = element->align;
     t->element = element;
     t->count = count;
-    t->next_array = element->arrays;
-    element->arrays = t;
+    *at = t;
     return t;
 }
 
@@ -394,19 +395,24 @@ static String proc_type_name(Arena *a, Type *t);
 // compilation's arena (one made from a struct) if any, since the procedure
 // type must live there too, and be freed with it; otherwise the first of
 // them, which lasts the whole run, as the procedure type then does. With
-// none, () and () #c_call hang off no_components. A list per anchor is
-// enough: a program writes few signatures.
+// none, () and () #c_call hang off no_components. A library's thousands of
+// procedures may all take its one handle first, their anchor, so a hash tree
+// by the parts finds each signature again; the marks, which set apart no
+// more than four types of the same parts, are only compared.
 Type *type_proc_of(Type **params, s64 param_count, Type **results, s64 result_count, bool is_c_call,
                    bool is_variadic) {
     RIG_ASSERT(!is_variadic || (param_count > 0 && params[param_count - 1]->kind == TYPE_VIEW));
     Type *anchor = nullptr;
+    u64 hash = (u64)param_count;
     for (s64 i = 0; i < param_count + result_count; i++) {
         Type *component = i < param_count ? params[i] : results[i - param_count];
         if (!anchor || (component->arena && !anchor->arena)) anchor = component;
+        hash = hash_add(hash, (u64)component);
     }
     if (!anchor) anchor = &no_components;
-    for (Type *t = anchor->procs; t; t = t->next_proc) {
-        if (proc_type_is(t, params, param_count, results, result_count, is_c_call, is_variadic)) return t;
+    Type **at = &anchor->procs;
+    for (; *at; at = hash_tree_next((*at)->next_proc, &hash)) {
+        if (proc_type_is(*at, params, param_count, results, result_count, is_c_call, is_variadic)) return *at;
     }
     Type *t = derived_from(anchor, TYPE_PROC);
     Arena *arena = anchor->arena ? anchor->arena : &derived_types;
@@ -421,8 +427,7 @@ Type *type_proc_of(Type **params, s64 param_count, Type **results, s64 result_co
     t->is_c_call = is_c_call;
     t->is_variadic = is_variadic;
     t->name = proc_type_name(arena, t);
-    t->next_proc = anchor->procs;
-    anchor->procs = t;
+    *at = t;
     return t;
 }
 

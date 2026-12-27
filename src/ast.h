@@ -413,7 +413,9 @@ struct Ast_Proc : Ast {
                                       // $N: int (spec 7.11): set by the parser; cleared on an instance's
                                       // copy, whose T and N are bound
     Array<Ast_Instance *> instances;  // a generic's instances, the program's one cache of them, in the
-                                      // order made (check_generic.cpp's find_instance)
+                                      // order made
+    Ast_Instance *by_bindings;        // the same, two hash trees (base.h): by what each binds
+    Ast_Instance *by_symbol;          // (check_generic.cpp's bindings_link), and by its symbol (symbol_link)
     Ast_Instance *instance;           // an instance's record; null for any other procedure
     Ast_Modify *modify;               // a generic's #modify block (spec 7.12), null without one; never
                                       // cloned, so an instance has none
@@ -511,6 +513,8 @@ struct Ast_Instance {
     Array<Ast *> bindings;     // an Ast_Alias per type parameter, an Ast_Const per constant one ($N: int,
                                // its value folded, a string's its data), in the order the generic
                                // declares them
+    Ast_Instance *next_by_bindings[2];  // its links in its generic's hash trees, by_bindings and, a
+    Ast_Instance *next_by_symbol[2];    // procedure's, by_symbol
     String name;               // max(T = int): its name in messages; a struct's, Map(string, int), its
                                // type's
     String debug_name;         // a procedure's name in the debugger and the interpreter's frames: name,
@@ -535,10 +539,10 @@ struct Ast_Instance {
     // A procedure's, for `rig build` to leave out what only tests reach (spec
     // 7.14): users holds each procedure whose body made or reused it through
     // a call (check_instance), a #test, another instance's procedure or any
-    // other, each once, and a null where the call was in no body (a global's
-    // value, a default); test_only is worked out once the program is checked
-    // (checker.cpp's mark_test_only): it has users, and every one is a #test
-    // or the procedure of a test_only instance.
+    // other, once for calls in a row, and a null where the call was in no
+    // body (a global's value, a default); test_only is worked out once the
+    // program is checked (checker.cpp's mark_test_only): it has users, and
+    // every one is a #test or the procedure of a test_only instance.
     Array<Ast_Proc *> users;
     bool test_only;
     // A generic procedure's shadow, in editor mode (Ast_File.shadows): its
@@ -690,7 +694,9 @@ struct Ast_Struct : Ast {
     bool is_generic;            // params were written: it is no type, only its instances are; cleared on
                                 // an instance's copy
     Array<Ast_Instance *> instances;  // a generic struct's instances, the program's one cache of them, in
-                                      // the order made (check_generic.cpp's find_instance)
+                                      // the order made
+    Ast_Instance *by_bindings;  // the same, a hash tree (base.h) by what each binds (check_generic.cpp's
+                                // bindings_link)
     Ast_Instance *instance;     // an instance's copy, and each anonymous member's struct in it: its
                                 // record, whose bindings its fields see; null otherwise. Only the copy
                                 // itself is its record's `structure`

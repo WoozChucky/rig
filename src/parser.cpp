@@ -4286,14 +4286,21 @@ static Ast_Block *parse_block(Parser *p) {
     return block;
 }
 
-// Whether the '{' at token i is closed nowhere in the file (parse_body).
-static bool never_closed(Parser *p, s64 i) {
+// Whether the '{' at token `open` is closed nowhere in the file
+// (parse_body). Looked for from there on, which costs a body that is closed
+// no more than reading it; a search that gets to the end of the file has the
+// '}'s counted for every token (closes_to_come), so that no other goes there.
+static bool never_closed(Parser *p, s64 open) {
     s64 depth = 0;
-    for (; p->tokens[i].kind != TOKEN_EOF; i++) {
+    for (s64 i = open; !p->closes && p->tokens[i].kind != TOKEN_EOF; i++) {
         if (p->tokens[i].kind == TOKEN_LBRACE) depth++;
         else if (p->tokens[i].kind == TOKEN_RBRACE && --depth == 0) return false;
     }
-    return true;
+    s64 next = p->next;
+    p->next = open + 1;
+    bool closed = closes_to_come(p) > 0;
+    p->next = next;
+    return !closed;
 }
 
 // The body of `proc` (parse_block): a procedure's, a #modify block's
