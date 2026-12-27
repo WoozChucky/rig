@@ -865,6 +865,32 @@ static wchar_t *child_environment_block(Arena *a) {
     return block;
 }
 
+// CreateProcessW, for a child that inherits the `count` handles, no others
+// (0: every inheritable one), and is made in `job` when there's one. A child
+// that starts suspended and is put in its job then is in none for a moment,
+// and when this process is killed in that moment nothing ever ends the
+// child, nor lets it run (issue #348). False when it can't be made,
+// GetLastError saying why.
+static bool create_child(Arena *a, wchar_t *application, wchar_t *command_line, STARTUPINFOW startup, HANDLE *handles,
+                         DWORD count, HANDLE job, DWORD flags, wchar_t *environment, wchar_t *directory,
+                         PROCESS_INFORMATION *process) {
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
+    STARTUPINFOEXW extended = {startup, (LPPROC_THREAD_ATTRIBUTE_LIST)arena_alloc(a, size, 16)};
+    extended.StartupInfo.cb = sizeof extended;
+    if (!InitializeProcThreadAttributeList(extended.lpAttributeList, 2, 0, &size)) return false;
+    bool made = (!count || UpdateProcThreadAttribute(extended.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                                     handles, count * sizeof(HANDLE), nullptr, nullptr)) &&
+                (!job || UpdateProcThreadAttribute(extended.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job,
+                                                   sizeof job, nullptr, nullptr)) &&
+                CreateProcessW(application, command_line, nullptr, nullptr, TRUE, flags | EXTENDED_STARTUPINFO_PRESENT,
+                               environment, directory, &extended.StartupInfo, process);
+    DWORD error = made ? 0 : GetLastError();
+    DeleteProcThreadAttributeList(extended.lpAttributeList);
+    SetLastError(error);
+    return made;
+}
+
 // os_run_with_input, and with `merge` os_run_merged: the program's stderr
 // is then its stdout's pipe too. With `hold_stdin`, os_run_with_stdin_open:
 // the input pipe is made, but nothing is written to it, and the parent's
@@ -917,23 +943,12 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     for (DWORD i = 0; i < inherited_count && !error; i++) {
         if (!SetHandleInformation(inherited[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) error = GetLastError();
     }
-    SIZE_T list_size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
-    LPPROC_THREAD_ATTRIBUTE_LIST list = (LPPROC_THREAD_ATTRIBUTE_LIST)arena_alloc(a, list_size, 16);
-    bool list_made = !error && InitializeProcThreadAttributeList(list, 1, 0, &list_size);
-    if (!error && !list_made) error = GetLastError();
-    if (!error && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
-                                             inherited_count * sizeof(HANDLE), nullptr, nullptr)) {
-        error = GetLastError();
-    }
 
-    STARTUPINFOEXW startup = {};
-    startup.StartupInfo.cb = sizeof startup;
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = child_input;
-    startup.StartupInfo.hStdOutput = out_write;
-    startup.StartupInfo.hStdError = merge ? out_write : err_write;
-    startup.lpAttributeList = list;
+    STARTUPINFOW startup = {};
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = child_input;
+    startup.hStdOutput = out_write;
+    startup.hStdError = merge ? out_write : err_write;
     PROCESS_INFORMATION process = {};
     // A bare name has no application name: Windows takes the program from
     // the command line and searches the PATH for it, adding .exe, as a shell
@@ -949,9 +964,9 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     wchar_t *child_directory = directory.count ? to_wide(a, directory) : nullptr;
     // With a timeout the program goes into a job, so TerminateJobObject ends
     // it and whatever it started (a child it gave its stdout to would keep
-    // the pipe open). It starts suspended and joins the job before it runs,
-    // so nothing it starts escapes. If it can't join (Windows before 8 has
-    // no jobs within jobs), the timeout still ends the program itself.
+    // the pipe open). It's made in the job (create_child), so nothing it
+    // starts escapes. If it can't be, it's made outside, and the timeout
+    // still ends the program itself.
     // Only tests give a timeout, and their programs may crash on purpose:
     // the job's JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION ends a process
     // in it that crashes at once, as SEM_NOGPFAULTERRORBOX in its error mode
@@ -979,26 +994,16 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     // This process's environment, or this thread's changes to it
     // (os_child_environment), in UTF-16.
     wchar_t *environment = error ? nullptr : child_environment_block(a);
-    DWORD flags = (job ? CREATE_SUSPENDED : 0) | EXTENDED_STARTUPINFO_PRESENT |
-                  (environment ? CREATE_UNICODE_ENVIRONMENT : 0);
-    BOOL started = !error && CreateProcessW(application, command_line, nullptr, nullptr, TRUE, flags, environment,
-                                            child_directory, &startup.StartupInfo, &process);
+    DWORD flags = environment ? CREATE_UNICODE_ENVIRONMENT : 0;
+    bool started = !error && create_child(a, application, command_line, startup, inherited, inherited_count, job, flags,
+                                          environment, child_directory, &process);
     if (!error && !started) error = GetLastError();
-    if (list_made) DeleteProcThreadAttributeList(list);
-    if (started && job) {
-        if (!AssignProcessToJobObject(job, process.hProcess)) {
-            CloseHandle(job);
-            job = nullptr;
-        }
-        // Left suspended, the program would never run: it's ended, and
-        // couldn't be started.
-        if (ResumeThread(process.hThread) == (DWORD)-1) {
-            error = GetLastError();
-            TerminateProcess(process.hProcess, 1);
-            CloseHandle(process.hProcess);
-            CloseHandle(process.hThread);
-            started = FALSE;
-        }
+    if (error == ERROR_ACCESS_DENIED && job) {
+        CloseHandle(job);
+        job = nullptr;
+        started = create_child(a, application, command_line, startup, inherited, inherited_count, nullptr, flags,
+                               environment, child_directory, &process);
+        error = started ? 0 : GetLastError();
     }
     // The parent's copies of the write ends must close, or the read ends
     // never see the end of the stream. Likewise its copy of the stdin
@@ -1096,7 +1101,6 @@ bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
     // The program's standard handles are ours, which CreateProcessW passes
     // on only when they're inheritable.
     STARTUPINFOW startup = {};
-    startup.cb = sizeof startup;
     startup.dwFlags = STARTF_USESTDHANDLES;
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -1121,11 +1125,10 @@ bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
     // rather than leaving it to run, a hung test forever, holding the
     // output rig was given. What the program starts is in the job too,
     // unless it breaks away (JOB_OBJECT_LIMIT_BREAKAWAY_OK). The program
-    // starts suspended and joins the job before it runs. This process may
-    // be in a job itself (a terminal's, an editor's, the test runner's):
-    // since Windows 8 a job can be within another, which is what this one
-    // then is. If it can't be made or joined, the program runs untied, as
-    // it would have.
+    // is made in the job (create_child). This process may be in a job
+    // itself (a terminal's, an editor's, the test runner's): a job can be
+    // within another, which is what this one then is. If the job can't be
+    // made, or the program can't be made in it, the program runs untied.
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
@@ -1136,27 +1139,16 @@ bool os_run_attached(Arena *a, Array<String> argv, s32 *exit_code) {
         }
     }
     PROCESS_INFORMATION process = {};
-    if (!CreateProcessW(application, command_line, nullptr, nullptr, TRUE, job ? CREATE_SUSPENDED : 0, nullptr,
-                        nullptr, &startup, &process)) {
+    bool started = create_child(a, application, command_line, startup, nullptr, 0, job, 0, nullptr, nullptr, &process);
+    if (!started && GetLastError() == ERROR_ACCESS_DENIED && job) {
+        CloseHandle(job);
+        job = nullptr;
+        started = create_child(a, application, command_line, startup, nullptr, 0, nullptr, 0, nullptr, nullptr, &process);
+    }
+    if (!started) {
         os_fail();
         if (job) CloseHandle(job);
         return false;
-    }
-    if (job) {
-        if (!AssignProcessToJobObject(job, process.hProcess)) {
-            CloseHandle(job);
-            job = nullptr;
-        }
-        // Left suspended, the program would never run, nor end: it's
-        // ended, and couldn't be run.
-        if (ResumeThread(process.hThread) == (DWORD)-1) {
-            os_fail();
-            TerminateProcess(process.hProcess, 1);
-            CloseHandle(process.hThread);
-            CloseHandle(process.hProcess);
-            if (job) CloseHandle(job);
-            return false;
-        }
     }
     CloseHandle(process.hThread);
     SetConsoleCtrlHandler(leave_stop_to_program, TRUE);
