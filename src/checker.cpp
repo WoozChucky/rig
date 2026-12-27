@@ -3996,7 +3996,7 @@ static void check_statement(Checker *c, Ast *statement) {
     if (Ast *name = pointer_declared_as_in_c(statement)) {
         Ast *product = statement->kind == AST_ASSIGN ? ((Ast_Assign *)statement)->targets[0] : statement;
         Ast *type = ((Ast_Binary *)product)->left;
-        bool built_in = type->kind == AST_NAME && type_from_name(((Ast_Name *)type)->name);
+        bool built_in = type->kind == AST_NAME && !ast_in_parentheses(type) && type_from_name(((Ast_Name *)type)->name);
         bool is_type = expr_names_type(c, type) ||
                        (built_in && !check_named_decl(c, type) && check_said_ambiguous(c, type->pos));
         Ast *decl = is_type ? nullptr : check_named_decl(c, type);

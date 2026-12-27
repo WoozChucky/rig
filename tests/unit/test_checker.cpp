@@ -21709,6 +21709,9 @@ TEST(import_ambiguity_of_a_built_in_types_name) {
         // But where another instance's u8 is a local, it's that local's.
         {"f :: (a: $T) { #if T == int { u8 := 3; } p := 2; u8 *p = null; }\nmain :: () { f(\"x\"); f(1); }\n",
          BOTH("2:50") "main.rig:2:50: only a variable, a field or an element can be assigned to\n"},
+        // In parentheses it's a value, as any name is there: p is unknown.
+        {"main :: () { (u8) *p; p = 1; }\n",
+         BOTH("2:15") "main.rig:2:20: unknown identifier 'p'\nmain.rig:2:23: unknown identifier 'p'\n"},
     };
     const char *imports[] = {"#import \"m\"; #import \"n\";", "#import \"m\"; #if true { #import \"n\"; }"};
     for (const char *import : imports) {
