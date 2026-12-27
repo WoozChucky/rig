@@ -33,24 +33,29 @@
     signal :: (signal: s32, handler: (x: s32) -> s32 #c_call) -> *void #foreign libc;
     getpid :: () -> s32 #foreign libc;
     kill :: (pid: s32, signal: s32) -> s32 #foreign libc;
+    raise :: (signal: s32) -> s32 #foreign libc;
     // The signal's handler: C's own, as C can't call a Rig procedure at
     // compile time.
     abs :: (x: s32) -> s32 #foreign libc;
 
-    send_blocked_signal :: (which: s32) {
+    block_signal :: (which: s32) {
         set : Signal_Set;
         sigemptyset(*set);
         sigaddset(*set, which);
         pthread_sigmask(SIG_BLOCK, *set, null);
-        kill(getpid(), which);
     }
 
     // sigsuspend waits as pause does, for a signal's handler to have run on
-    // its thread, here with no signal blocked.
+    // its thread, here with no signal blocked. On macOS a signal sent to the
+    // process while all its threads block it, as rig's all do here, ends only
+    // a sigwait, and this would wait for ever: so there raise sends it to the
+    // program's thread alone, and all this tests is that a signal sent to
+    // that thread cuts its wait short.
     wait_cut_short :: () -> bool {
         for SIGNALS {
             signal(it, abs);
-            send_blocked_signal(it);
+            block_signal(it);
+            #if OS == .MACOS { raise(it); } else { kill(getpid(), it); }
             none : Signal_Set;
             sigemptyset(*none);
             if sigsuspend(*none) != -1 { return false; }
@@ -63,7 +68,8 @@
     signal_taken :: () -> bool {
         for SIGNALS {
             signal(it, null);  // the default action, which ends the process
-            send_blocked_signal(it);
+            block_signal(it);
+            kill(getpid(), it);
             set : Signal_Set;
             sigemptyset(*set);
             sigaddset(*set, it);

@@ -65,7 +65,7 @@ static int os_pipe2(int fds[2], int flags) {
 // the program gone fails with EPIPE and raises no SIGPIPE. On Linux
 // SIGPIPE goes to the writing thread, which blocks it around such writes
 // and takes it after (os_take_pending_sigpipe); macOS may send it to the
-// process, whose other threads don't block it, so there the pipe's end is
+// process, whose other threads may not block it, so there the pipe's end is
 // told not to raise it (F_SETNOSIGPIPE). Only this process's end: the
 // program's ends, which it writes its output to, raise SIGPIPE as ever.
 static void os_writes_without_sigpipe(int fd) {
