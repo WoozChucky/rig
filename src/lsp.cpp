@@ -42,13 +42,14 @@
 // requests come from the handlers: every new program, once the scan is in;
 // the programs of a document that opens, changes or closes, after the
 // checkDelay pause; those of a file that changed on the disk; every
-// program when runCompileTimeCode turns true or the check setting turns
-// on. An edit's text is scanned again only once a check is due, not at
-// every keystroke (Lsp_Server.texts_changed): what it loads and imports
-// may change the programs, and so what's checked. When a worker posts its
-// run (LSP_EVENT_CHECKED), the check's end is logged and its answer kept
-// as its program's (Program_Answer). Between events the loop waits until
-// the next check is due, at most.
+// program when runCompileTimeCode changes or the check setting turns on
+// (lsp_did_change_configuration, which also stops the checks that run when
+// runCompileTimeCode turns false). An edit's text is scanned again only
+// once a check is due, not at every keystroke (Lsp_Server.texts_changed):
+// what it loads and imports may change the programs, and so what's checked.
+// When a worker posts its run (LSP_EVENT_CHECKED), the check's end is
+// logged and its answer kept as its program's (Program_Answer). Between
+// events the loop waits until the next check is due, at most.
 //
 // A check's end publishes its program's diagnostics (lsp_publish_files).
 // Unless it was stopped, which changes nothing, the files its old answer
@@ -2270,8 +2271,10 @@ static void lsp_refresh_inlay_hints(Lsp_Server *s) {
 // logged, its answer kept, the diagnostics of the files it changes
 // published and the client asked to show its inlay hints again
 // (lsp_refresh_inlay_hints), unless its program is gone; then the run is
-// freed.
+// freed. A check that ran compile-time code and ended as the editor said to
+// run none, too late for its stop, counts as stopped.
 static void lsp_checked(Lsp_Server *s, Check_Run *run) {
+    if (run->runs_compile_time_code && !s->settings.run_compile_time_code) run->outcome = CHECK_STOPPED;
     for (s64 i = 0; i < s->runs.count; i++) {
         if (s->runs[i] == run) {
             s->runs[i] = s->runs[s->runs.count - 1];
@@ -2330,6 +2333,7 @@ static void lsp_start_check(Lsp_Server *s, s64 program, s64 generation) {
         array_add(&run->marks, Lsp_Text_Mark{d->serial, d->edits_from + d->edits.count, hash_string(text)});
     }
     run->milliseconds = s->settings.check_timeout;
+    run->runs_compile_time_code = s->settings.run_compile_time_code;
     run->stop = lsp_stop_make();
     if (run->stop) {
         array_add(&s->runs, run);
@@ -5438,11 +5442,15 @@ static void lsp_did_save(Lsp_Server *s, String method, const Json *params) {
 // synchronize.configurationSection). A change with no rig section changes
 // nothing. A new exclude setting has the folders scanned again; any other
 // change works the programs out again (the main setting's). When
-// runCompileTimeCode turns true (the editor trusts the workspace now), or
-// the check setting turns on, every program is checked now, each check's
-// end publishing again what it finds. When it turns off, the checks asked
-// for are dropped (a check that runs ends as it would), and every file's
-// diagnostics are cleared.
+// runCompileTimeCode changes (the editor trusts the workspace now, or
+// doesn't any more), or the check setting turns on, every program is checked
+// now, each check's end publishing again what it finds. When the check
+// setting turns off, the checks asked for are dropped (a check that runs ends
+// as it would), and every file's diagnostics are cleared. When
+// runCompileTimeCode turns false, the checks that run are stopped, whatever
+// the check setting: they run the compile-time code the editor says not to
+// (issue #347). What one that has ended already found is dropped
+// (lsp_checked).
 static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     bool ran = s->settings.run_compile_time_code;
     bool checked = s->settings.check != LSP_CHECK_OFF;
@@ -5451,11 +5459,15 @@ static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     } else {
         lsp_update_programs(s);
     }
-    if (checked && s->settings.check == LSP_CHECK_OFF) {
-        checks_cancel_waiting(&s->checks);
-        lsp_clear_published(s);
+    if (ran && !s->settings.run_compile_time_code) {
+        // Asking for a program again stops its check.
+        for (s64 i = 0; i < s->runs.count; i++) checks_request(&s->checks, s->runs[i]->program, s->now, 1);
     }
-    if ((!ran && s->settings.run_compile_time_code) || (!checked && s->settings.check != LSP_CHECK_OFF)) {
+    if (s->settings.check == LSP_CHECK_OFF) {
+        checks_cancel_waiting(&s->checks);
+        if (checked) lsp_clear_published(s);
+    }
+    if (ran != s->settings.run_compile_time_code || (!checked && s->settings.check != LSP_CHECK_OFF)) {
         lsp_request_all(s);
     }
 }

@@ -235,9 +235,10 @@ int lsp_loop(Lsp_Server *server);
 //   it comes and dropped, and the log shows them, a line of the log for
 //   each of its lines.
 // It's killed, with everything it started, when a newer edit stops it, when
-// it runs past the checkTimeout setting, and when the server exits. When
-// the server dies, its job kills it on Windows (lsp_run_child), and on
-// Linux the child's own death signal does (lsp_check_stdio).
+// it runs past the checkTimeout setting, when runCompileTimeCode turns
+// false, and when the server exits. When the server dies, its job kills it
+// on Windows (lsp_run_child), and on Linux the child's own death signal
+// does (lsp_check_stdio).
 //
 // The editor goes on typing while a check runs, so the offsets of its
 // index are into the texts the check read, which the open documents may
@@ -258,7 +259,8 @@ enum Check_Outcome {
     CHECK_ANSWERED,     // the index came
     CHECK_NO_ANSWER,    // the child ended without one: its exit status, or why its output is none
     CHECK_TIMED_OUT,    // it ran past checkTimeout and was killed
-    CHECK_STOPPED,      // the server stopped it: a newer edit, its program gone, or the server's exit
+    CHECK_STOPPED,      // the server stopped it: a newer edit, runCompileTimeCode turned false,
+                        // its program gone, or the server's exit
     CHECK_NOT_STARTED,  // the child, or its worker, couldn't be started
 };
 
@@ -286,6 +288,7 @@ struct Check_Run {
     String directory;
     String input;
     s64 milliseconds;  // the time limit; 0 for none
+    bool runs_compile_time_code;  // the setting as it started, which `input` has
     Lsp_Stop *stop;    // made with the run, freed with it
     // A mark for each open document that is a file, as the input has its
     // text; on the heap, freed with the run unless its answer takes them.

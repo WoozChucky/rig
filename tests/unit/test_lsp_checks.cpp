@@ -9,7 +9,7 @@
 // lsp-check, as its child, in
 // a workspace of two files, main.rig loading world.rig, at a checkDelay of
 // 10 ms: the child's input and answer, the open texts, an untrusted
-// workspace, a crash and an exit status, an output that isn't a JSON
+// workspace, one that turns untrusted while a check runs, a crash and an exit status, an output that isn't a JSON
 // object, an answer outlasting the checks that give none, the child's
 // stderr in the log and its cut, the time limit, a child that can't start
 // (each failure shown on the main file too),
@@ -34,7 +34,8 @@
 // file's alone, and one that comes to be checked alone or stops; a related
 // line in another file, folded once that file's text isn't the index's;
 // nothing published after shutdown, or by a check that ends with the
-// check setting off; and the check setting turned off and on. Then what
+// check setting off, or by one that ran compile-time code and ended as the
+// workspace turned untrusted; and the check setting turned off and on. Then what
 // isn't an index's: a check that gives none said on the main file, the
 // last index's kept beside it; a program that couldn't be loaded, each of
 // rig's reasons on its main file; and errors in a library's files, shown
@@ -700,7 +701,54 @@ TEST(lsp_checks_untrusted) {
     programs_post(t.server, programs_configuration(&t.arena, "{\"runCompileTimeCode\":true,\"checkDelay\":20}"));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 2);
+    // Untrusted again: checked again, running none.
+    programs_post(t.server, programs_configuration(&t.arena, "{\"runCompileTimeCode\":false}"));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);
+    if (t.seen.count == 3) {
+        CHECK_STR(t.seen[2].index, string_cstr(&t.arena, checks_input(&t.arena, t.main, "program", false)));
+    }
     checks_end(&t);
+}
+
+TEST(lsp_checks_untrusted_stops_the_check) {
+    // runCompileTimeCode turns false while a check runs, as when an editor
+    // sends its settings only after initialized (issue #347): the check,
+    // which runs the program's #runs, is stopped, and one that runs none
+    // follows. With the check setting off, at once or since the check began,
+    // it's stopped all the same, and none follows.
+    struct Case {
+        const char *first;  // the settings sent before, or null
+        const char *then;
+        s64 checks;
+    };
+    const Case cases[] = {
+        {nullptr, "{\"runCompileTimeCode\":false}", 2},
+        {nullptr, "{\"runCompileTimeCode\":false,\"check\":\"off\"}", 1},
+        {"{\"check\":\"off\"}", "{\"runCompileTimeCode\":false}", 1},
+    };
+    for (const Case &c : cases) {
+        Checks_Test t;
+        checks_begin(&t, "lsp_checks_untrusted_stops_the_check", "sleep", "1000");
+        checks_initialize(&t, "");
+        checks_loop_start(&t);
+        checks_wait_for_log(&t, checks_line(&t, "program %s", t.main));
+        pause_for(400);
+        if (c.first) programs_post(t.server, programs_configuration(&t.arena, c.first));
+        programs_post(t.server, programs_configuration(&t.arena, c.then));
+        lsp_post(t.server, {LSP_EVENT_QUIT_WHEN_IDLE, {}, {}, nullptr});
+        CHECK(checks_loop_wait(&t, 10000));
+        CHECK_EQ(t.seen.count, c.checks);
+        if (t.seen.count == c.checks) {
+            CHECK_EQ(t.seen[0].outcome, CHECK_STOPPED);
+            CHECK(!t.seen[0].answered);
+        }
+        if (t.seen.count == 2) {
+            CHECK_EQ(t.seen[1].outcome, CHECK_ANSWERED);
+            CHECK_STR(t.seen[1].index, string_cstr(&t.arena, checks_input(&t.arena, t.main, "program", false)));
+        }
+        checks_end(&t);
+    }
 }
 
 TEST(lsp_checks_crash_costs_one_check) {
@@ -2564,6 +2612,48 @@ TEST(lsp_diagnostics_none_after_shutdown) {
     programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
     CHECK_EQ(lsp_loop(t.server), 0);
     checks_test_free(&t);
+}
+
+TEST(lsp_diagnostics_none_once_untrusted) {
+    // runCompileTimeCode turns false when main.rig's check has ended, but
+    // its end isn't handled yet, so there's nothing left to stop: what it
+    // found, running compile-time code, is dropped all the same (issue
+    // #347). With the check setting off too, no check follows, and the
+    // program keeps the answer it had.
+    const char *settings[] = {"{\"runCompileTimeCode\":false}", "{\"runCompileTimeCode\":false,\"check\":\"off\"}"};
+    for (s32 off = 0; off < 2; off++) {
+        Checks_Test t;
+        checks_begin(&t, "lsp_diagnostics_none_once_untrusted", "index");
+        checks_write_index(&t, "main", checks_main_index(&t, CHECKS_MAIN, ""));
+        checks_initialize(&t, "");
+        programs_run(t.server);
+        CHECK_EQ(t.seen.count, 1);
+        checks_write_index(&t, "main",
+                           checks_main_index(&t, CHECKS_MAIN, "{\"file\":0,\"range\":[20,26],\"message\":\"m\"}"));
+        s64 now = lsp_milliseconds();
+        lsp_handle(t.server, programs_watched(&t.arena, t.main, 2), now);
+        lsp_run_checks(t.server, now + 10);  // past the checkDelay pause
+        CHECK_EQ(t.server->runs.count, 1);
+        // Its worker posts it once it has read the answer.
+        bool posted = false;
+        while (!posted && lsp_milliseconds() - now < 10000) {
+            pause_for(5);
+            lsp_lock(t.server->lock);
+            posted = t.server->queue.count > 0;
+            lsp_unlock(t.server->lock);
+        }
+        CHECK(posted);
+        checks_write_index(&t, "main", checks_main_index(&t, CHECKS_MAIN, ""));
+        checks_bodies(&t);
+        lsp_handle(t.server, programs_configuration(&t.arena, settings[off]), lsp_milliseconds());
+        programs_run(t.server);
+        CHECK_EQ(checks_publish_count(checks_bodies(&t)), 0);
+        CHECK_EQ(t.seen.count, off ? 2 : 3);
+        if (t.seen.count >= 2) CHECK_EQ(t.seen[1].outcome, CHECK_STOPPED);
+        Program_Answer *answer = lsp_program_answer(t.server, checks_program(&t, t.main));
+        CHECK(answer && answer->generation == (off ? 1 : 3));
+        checks_end(&t);
+    }
 }
 
 TEST(lsp_diagnostics_none_while_check_off) {

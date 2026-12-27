@@ -1,0 +1,13 @@
+// The folder cancel: main.rig, open in no workspace folder, a program of
+// its own whose #run loops forever, with no checkDelay pause and no time
+// limit. Its check starts as it opens; then the editor says, only now, to
+// run no compile-time code (issue #347). That stops it, and the check that
+// follows runs none and finds the name that isn't declared. Were it not
+// stopped, rig/idle would wait for it until the runner's time limit.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{},"initializationOptions":{"checkDelay":0,"checkTimeout":0}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@SESSIONS@/cancel/main.rig","languageId":"rig","version":1,"text":"loop :: () -> int { while true {} return 0; }\nN :: #run loop();\nmain :: () { undeclared; }\n"}}}
+{"jsonrpc":"2.0","method":"workspace/didChangeConfiguration","params":{"settings":{"rig":{"runCompileTimeCode":false}}}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}
