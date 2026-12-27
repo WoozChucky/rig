@@ -1,0 +1,27 @@
+breakpoint set --file hidden_names.rig --line 20
+run
+frame variable --no-args
+continue
+frame variable --no-args
+expression -- x
+continue
+frame variable --no-args
+expression -- x
+breakpoint set --file hidden_names.rig --line 30
+continue
+expression -- x
+breakpoint set --file hidden_names.rig --line 42
+continue
+expression -- g
+continue
+expression -- g
+continue
+expression -- g
+continue
+expression -- g
+breakpoint set --file hidden_names.rig --line 52
+continue
+expression -- late
+next
+next
+frame variable late

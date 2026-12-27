@@ -1,0 +1,47 @@
+grow (context=0x
+n=11) at
+hidden_names.rig:20
+while x < 13 {
+x = 11
+grow (context=0x
+n=11) at
+hidden_names.rig:20
+while x < 13 {
+y = 24
+x = 12
+grow (context=0x
+n=11) at
+hidden_names.rig:20
+while x < 13 {
+y = 26
+x = 13
+leave (context=0x
+n=1) at
+hidden_names.rig:30
+defer putchar(cast(s32) (64 + x));
+No locals.
+count () at
+hidden_names.rig:42
+while g < 3 {
+= 0
+count () at
+hidden_names.rig:42
+while g < 3 {
+= 1
+count () at
+hidden_names.rig:42
+while g < 3 {
+= 2
+count () at
+hidden_names.rig:42
+while g < 3 {
+= 3
+main () at
+hidden_names.rig:52
+putchar(68);
+No matching locals.
+putchar(69); late := n; putchar(cast(s32) (57 + late));
+late = 13
+!x = 10
+!x = 500
+!.debug_names not created by gdb

@@ -1,0 +1,20 @@
+l+t
+l+s
+l+l
+bp /1 `hidden_names.rig:24`
+g
+p
+dv
+?? x
+bp /1 `hidden_names.rig:33`
+g
+?? x
+p
+?? x
+bp /1 `hidden_names.rig:52`
+g
+?? late
+p
+p
+?? late
+q

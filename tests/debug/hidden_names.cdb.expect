@@ -1,0 +1,14 @@
+24:         putchar(66);
+20:     while x < 13 {
+y = 0n24
+x = 0n12
+int64 0n12
+33:         putchar(cast(s32) (x - 430));
+int64 0n500
+30:     defer putchar(cast(s32) (64 + x));
+Value unavailable error at 'x'
+52:     putchar(68);
+Couldn't resolve error at 'late'
+53:     putchar(69); late := n; putchar(cast(s32) (57 + late));
+54: }
+int64 0n13
