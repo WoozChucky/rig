@@ -46,7 +46,7 @@ void checks_request(Checks *c, s64 program, s64 due, s32 rank) {
         if (rank < p->rank) p->rank = rank;
         break;
     case CHECK_RUNNING:
-        // Its check reads texts that are now old: stopped, unless it's
+        // Its check has old texts, or an old setting: stopped, unless it's
         // marked to wait again already, and the program marked to wait
         // again once that check has ended.
         if (!p->again) {
