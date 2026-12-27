@@ -483,9 +483,15 @@ struct Lsp_Check_Out {
 
 // The death signal's handler (lsp_os.h): only async-signal-safe calls. A
 // child that leads its group, as lsp_run_child starts it, kills the group,
-// itself with it; any other, run by hand or by a test, ends alone.
+// itself with it; any other, run by hand or by a test, ends alone. On macOS
+// kill returns before this process has died of it, so it's waited for, or
+// _exit's status could come first. sleep, not pause: a container's first
+// process never dies of its own SIGKILL, and must end here too.
 static void lsp_check_parent_gone(int) {
-    if (getpgrp() == getpid()) kill(0, SIGKILL);
+    if (getpgrp() == getpid()) {
+        kill(0, SIGKILL);
+        sleep(1);
+    }
     _exit(1);
 }
 
