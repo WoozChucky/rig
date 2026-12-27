@@ -23994,6 +23994,9 @@ TEST(a_pointer_declared_as_in_c_is_one_error) {
               "1:70: 'int' is a type, not a value\n");
     CHECK_STR(check_source(&a, "int counter = 5;\nmain :: () { int *p = null; p = null; counter = 1; }\n"),
               "1:5: expected '::', found identifier 'counter'\n2:14: 'int' is a type, not a value\n");
+    // But one that a declaration hides is that declaration's, so p isn't
+    // declared.
+    CHECK_STR(check_source(&a, "main :: () { u8 := 3; u8 *p = null; }\n"), "1:27: unknown identifier 'p'\n");
     CHECK_STR(check_source(&a,
                            "P :: struct { x: int; }\n"
                            "f :: (t: $T) { P *p = null; p.x = 1; }\nmain :: () { f(1); }\n"),
