@@ -56,6 +56,7 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <tlhelp32.h>  // a process's children, for test_lsp_os
 #else
 #include <sys/resource.h>  // setrlimit, for --crash-after-two-hooks
 #endif
@@ -564,8 +565,9 @@ static int helper_mode(int argc, char **argv) {
         // with it, and the grandchild it started. --run-child-and-wait FILE
         // timed runs it through os_run_merged instead, with a time limit,
         // as bin/unit-tests -j runs a file's process: on Windows that must
-        // die with this process too (on Linux --in-file sees to it).
-        bool timed = argc >= 4 && strcmp(argv[3], "timed") == 0;
+        // die with this process too (on Linux --in-file sees to it). With
+        // attached it's os_run_attached, as rig test runs a program.
+        const char *how = argc >= 4 ? argv[3] : "";
         Arena a = arena_make();
         Array<String> child = {};
         String self = {};
@@ -576,8 +578,11 @@ static int helper_mode(int argc, char **argv) {
         array_add(&child, str(argv[2]));
         Process_Result result = {};
         String why = {};
-        bool ran = timed ? os_run_merged(&a, child, {}, 60, &result)
-                         : lsp_run_child(&a, child, {}, {}, 0, nullptr, &result, &why) == CHILD_EXITED;
+        s32 status = 0;
+        bool ran = strcmp(how, "timed") == 0      ? os_run_merged(&a, child, {}, 60, &result)
+                   : strcmp(how, "attached") == 0 ? os_run_attached(&a, child, &status)
+                                                  : lsp_run_child(&a, child, {}, {}, 0, nullptr, &result, &why) ==
+                                                        CHILD_EXITED;
         array_free(&child);
         arena_free(&a);
         return ran ? 0 : 1;

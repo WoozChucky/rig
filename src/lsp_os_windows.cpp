@@ -245,26 +245,16 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     for (s32 i = 0; i < 3 && !error; i++) {
         if (!SetHandleInformation(inherited[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) error = GetLastError();
     }
-    SIZE_T list_size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
-    LPPROC_THREAD_ATTRIBUTE_LIST list = (LPPROC_THREAD_ATTRIBUTE_LIST)arena_alloc(a, list_size, 16);
-    bool list_made = !error && InitializeProcThreadAttributeList(list, 1, 0, &list_size);
-    if (!error && !list_made) error = GetLastError();
-    if (!error && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
-                                             sizeof inherited, nullptr, nullptr)) {
-        error = GetLastError();
-    }
-
     // The child runs in a job that kills whatever is in it when its last
     // handle closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). The only handle,
     // not inheritable, is this process's, closed at the end of the run, and
     // by Windows when this process ends, however it ends: so nothing the
     // child started outlives the check, and no child outlives the server.
     // TerminateJobObject kills the child and what it started (a program it
-    // gave its stdout to would keep the pipe open). The child starts
-    // suspended and joins the job before it runs, so nothing it starts
-    // escapes. A child that can't join is killed and isn't started: run
-    // untied, a check could outlive the server.
+    // gave its stdout to would keep the pipe open). The child is made in the
+    // job (create_child): one that joined it once made would outlive a
+    // server killed in between (issue #348). One that can't be isn't
+    // started: run untied, a check could outlive the server.
     HANDLE job = nullptr;
     if (!error) {
         job = CreateJobObjectW(nullptr, nullptr);
@@ -283,31 +273,20 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     // check.
     PROCESS_INFORMATION process = {};
     if (!error) {
-        STARTUPINFOEXW startup = {};
-        startup.StartupInfo.cb = sizeof startup;
-        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        startup.StartupInfo.hStdInput = in_read;
-        startup.StartupInfo.hStdOutput = out_write;
-        startup.StartupInfo.hStdError = err_write;
-        startup.lpAttributeList = list;
+        STARTUPINFOW startup = {};
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdInput = in_read;
+        startup.hStdOutput = out_write;
+        startup.hStdError = err_write;
         wchar_t *application = to_wide(a, argv[0]);
         wchar_t *child_directory = directory.count ? to_wide(a, directory) : nullptr;
-        if (!CreateProcessW(application, command_line, nullptr, nullptr, TRUE,
-                            CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr,
-                            child_directory, &startup.StartupInfo, &process)) {
-            error = GetLastError();
-        } else if (!AssignProcessToJobObject(job, process.hProcess) || ResumeThread(process.hThread) == (DWORD)-1) {
-            error = GetLastError();
-            TerminateProcess(process.hProcess, 1);
-            WaitForSingleObject(process.hProcess, INFINITE);
-            CloseHandle(process.hProcess);
+        if (create_child(a, application, command_line, startup, inherited, 3, job, CREATE_NO_WINDOW, nullptr,
+                         child_directory, &process)) {
             CloseHandle(process.hThread);
-            process = {};
         } else {
-            CloseHandle(process.hThread);
+            error = GetLastError();
         }
     }
-    if (list_made) DeleteProcThreadAttributeList(list);
     // This process's copies of the child's ends close: the output's read
     // ends would otherwise never see the end, and once the child has gone,
     // writing its input must fail rather than fill a pipe nobody reads.
