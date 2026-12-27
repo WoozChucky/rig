@@ -1226,14 +1226,16 @@ static void report_type_as_value(Checker *c, Ast_Name *name) {
 // A name nothing declares, used as a value: "unknown identifier 'foo'".
 // A module's name, J.x, that its module doesn't make public is "'x' isn't
 // one of json's public names" (checker.cpp's report_not_public) instead.
-// A built-in type's name (int, string, ...) isn't declared, but isn't
-// unknown either: it's said to be a type, as a struct's name is
-// (report_type_as_value), or, being called, "'s64' isn't a procedure, so
-// it can't be called". Any other name is nothing to report when a #load
-// or a top-level #if's condition failed, or a block comment is never
-// closed: the missing file, the branches never decided or the comment may
-// declare it (Checker.lost_a_file); nor after a failed #if in the body, or
-// a broken statement that may have been one: a branch may declare it
+// One two imports have, a built-in type's name too, means neither, said
+// already (check_said_ambiguous), so nothing more is. Any other built-in
+// type's name (int, string, ...) isn't declared, but isn't unknown either:
+// it's said to be a type, as a struct's name is (report_type_as_value), or,
+// being called, "'s64' isn't a procedure, so it can't be called". Any other
+// name is nothing to report when a #load or a top-level #if's condition
+// failed, or a block comment is never closed: the missing file, the
+// branches never decided or the comment may declare it
+// (Checker.lost_a_file); nor after a failed #if in the body, or a broken
+// statement that may have been one: a branch may declare it
 // (Checker.lost_a_local), as may a using parameter whose type is unknown,
 // though not in a default value, which can't name its fields (spec 7.2).
 // A decider says first whether a top-level #if's branch declares it
@@ -1245,9 +1247,9 @@ static void report_undeclared(Checker *c, Ast_Name *name, bool called) {
         // J.x, x none of J's module's public names, a built-in type's
         // name too (spec 2.14).
         report_not_public(c, name->module, name->name, name->pos);
+    } else if (check_said_ambiguous(c, name->pos)) {
+        // Said once, where it was looked up (spec 2.14).
     } else if (!type_from_name(name->name)) {
-        // Two imports' declarations of it, said already: it means neither.
-        if (check_said_ambiguous(c, name->pos)) return;
         if (c->deciding && check_in_a_branch(c, name->name, name->pos)) return;
         if (!c->lost_a_file && (!c->lost_a_local || c->default_of)) {
             diag_error(c->diag, name->pos, "unknown identifier '" STR_FMT "'", STR_ARG(name->name));
@@ -1995,11 +1997,13 @@ static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
 // Whether `callee`, a call's, checked and of no type, is a name that found
 // no declaration: none has it, two imports do, or it's a module's, J.make,
 // that isn't public. So is x.make when x is such a name, as x may be a named
-// import that's missing. A built-in type's name is a type's.
-static bool callee_undeclared(Ast *callee) {
+// import that's missing. A built-in type's name that no two imports have is
+// the type's.
+static bool callee_undeclared(Checker *c, Ast *callee) {
     if (callee->kind == AST_MEMBER) callee = ((Ast_Member *)callee)->operand;
     if (callee->kind != AST_NAME || ((Ast_Name *)callee)->decl) return false;
-    return ((Ast_Name *)callee)->module || !type_from_name(((Ast_Name *)callee)->name);
+    return ((Ast_Name *)callee)->module || !type_from_name(((Ast_Name *)callee)->name) ||
+           check_said_ambiguous(c, callee->pos);
 }
 
 // A call: the callee (check_callee), then the arguments, whose own mistakes
@@ -2064,7 +2068,7 @@ static Type *check_call(Checker *c, Ast_Call *call) {
     bool known = check_callee(c, call);
     bool generic = known && call->proc && call->proc->is_generic;
     bool broken = known && call->proc && call->proc->is_broken;
-    bool undeclared = !known && callee_undeclared(call->callee);
+    bool undeclared = !known && callee_undeclared(c, call->callee);
     if (generic) {
         if (!check_generic_call(c, call)) {
             call->proc = nullptr;
@@ -3404,7 +3408,8 @@ static Type *check_tag_test(Ast_Binary *b, Type *t, Ast *value, s32 member) {
 // and a call when its callee's is a generic struct's
 // (generic_struct_called); a built-in type's name is the type while the
 // lookup finds nothing of that name, so a local `int := 5;` hides the type
-// int, as it hides any top-level name (spec 4.7). A type in parentheses is
+// int, as it hides any top-level name (spec 4.7), and one two imports have
+// is neither's nor the type (check_said_ambiguous). A type in parentheses is
 // no type, as nowhere else is one: (int) is a value. Only the places that
 // take a type check one as such (check_type_value), for now == and !=
 // between two types (check_binary), a $T: Type parameter's argument
@@ -3445,7 +3450,10 @@ bool expr_names_type(Checker *c, Ast *e) {
     // A name, or J.x made the module's name it is (check_named_decl): a
     // member that names no module's is a field, no type.
     Ast *decl = check_named_decl(c, e);
-    if (!decl) return e->kind == AST_NAME && !((Ast_Name *)e)->module && type_from_name(((Ast_Name *)e)->name);
+    if (!decl) {
+        return e->kind == AST_NAME && !((Ast_Name *)e)->module && type_from_name(((Ast_Name *)e)->name) &&
+               !check_said_ambiguous(c, e->pos);
+    }
     return decl->kind == AST_STRUCT || decl->kind == AST_ENUM || decl->kind == AST_ALIAS;
 }
 

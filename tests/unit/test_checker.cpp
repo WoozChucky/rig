@@ -21676,6 +21676,47 @@ TEST(import_ambiguity) {
     arena_free(&a);
 }
 
+TEST(import_ambiguity_of_a_built_in_types_name) {
+    // u8 read as a value, two imports having it, is told that alone, as any
+    // name is, wherever a value goes: not that it's a type too, nor what a
+    // type can't do there (issue #456). Where a type goes it's the type.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "import_ambiguity_of_a_built_in_types_name");
+    write_scope_module(&a, dir, "m", "module.rig", "u8 :: 3;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "u8 :: 4;\n");
+#define BOTH(at)                                                                                                       \
+    "main.rig:" at ": 'u8' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at DIR/modules/n/module.rig:1:1); " \
+    "import one by name, as in M :: #import \"m\";\n"
+    struct Case {
+        const char *text;
+        const char *messages;
+    };
+    const Case cases[] = {
+        {"main :: () { y := u8; z: [u8]s32; w: u8 = 1; w = u8 + 1; }\n", BOTH("2:19") BOTH("2:27") BOTH("2:50")},
+        {"f :: ($N: int) { }\ng :: (n: int = u8) { }\nmain :: () { f(u8); }\n", BOTH("3:16") BOTH("4:16")},
+        {"R :: struct (N: int) { a: [N]u8; }\nmain :: () { r: R(u8); }\n", BOTH("3:19")},
+        // A constant of it is no alias of the type.
+        {"N :: u8;\nmain :: () { x := N; y: N; z: [N]int; }\n", BOTH("2:6")},
+        {"#if u8 == 3 { A :: 1; }\nmain :: () { }\n", BOTH("2:5")},
+        {"main :: () { x := 1; if x == { case u8; x = 2; case; x = 3; } }\n", BOTH("2:37")},
+        {"main :: () { x := u8 == int; }\n", BOTH("2:19")},
+        // Called, its arguments may be types.
+        {"main :: () { u8(1); x := u8([]int); }\n", BOTH("2:14") BOTH("2:26")},
+        // In a generic, whose instances are checked each on its own.
+        {"f :: (a: $T) { x := u8; }\nmain :: () { f(1); f(true); }\n", BOTH("2:21")},
+        // A pointer declared as in C declares p (issue #427).
+        {"main :: () { u8 *p = null; p = null; }\n", BOTH("2:14")},
+    };
+    const char *imports[] = {"#import \"m\"; #import \"n\";", "#import \"m\"; #if true { #import \"n\"; }"};
+    for (const char *import : imports) {
+        for (const Case &k : cases) {
+            CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%s\n%s", import, k.text))), k.messages);
+        }
+    }
+#undef BOTH
+    arena_free(&a);
+}
+
 TEST(import_ambiguity_after_an_if) {
     // The name of an enum's type, which a top-level #if's condition read for
     // the enum's size, is looked up again once the program is whole: the

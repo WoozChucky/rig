@@ -3990,11 +3990,13 @@ static void check_statement(Checker *c, Ast *statement) {
     // `Player *p = null;`: "'Player' is a type, not a value" at the type, and
     // p is declared as a broken statement's name is (AST_ERROR, below). When
     // Player's own declaration failed, whatever it was, the product is checked
-    // as any is, which says that p is unknown, and p is declared after it.
+    // as any is, which says that p is unknown, and p is declared after it. A
+    // built-in type's name is the type's here, though two imports have it.
     if (Ast *name = pointer_declared_as_in_c(statement)) {
         Ast *product = statement->kind == AST_ASSIGN ? ((Ast_Assign *)statement)->targets[0] : statement;
         Ast *type = ((Ast_Binary *)product)->left;
-        bool is_type = expr_names_type(c, type);
+        bool built_in = type->kind == AST_NAME && type_from_name(((Ast_Name *)type)->name);
+        bool is_type = expr_names_type(c, type) || (built_in && check_said_ambiguous(c, type->pos));
         Ast *decl = is_type ? nullptr : check_named_decl(c, type);
         if (is_type || (decl && is_broken_entry(decl))) {
             check_expression(c, is_type ? type : product);  // not check_value, which takes a type in a #modify block
