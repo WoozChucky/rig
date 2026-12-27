@@ -981,12 +981,14 @@ static void add_constant(Lowering *l, Ast_Const *c, s32 scope) {
 
 // Whether what scope `scope` declares is visible in the current scope: it's
 // that one or one around it, or -1, every one's. A scope comes after those
-// around it. *at, the current scope at first, is where the last search
-// ended, for the next to go on from: when a name is declared in many blocks,
+// around it. *at, the current scope at first, is where the search for the
+// name's last declaration ended, for the one before it to go on from:
 // climbing from the current scope for each, up to a thousand scopes, would
-// take most of the compiler's time.
+// take most of the compiler's time when a name is declared in many blocks.
+// None between the two is missed: when a scope still open had a name
+// declared in it, each declared after that was in a later scope, or in one
+// around it, which is open too, so the search ended there.
 static bool in_scope(Lowering *l, s32 scope, s32 *at) {
-    if (*at < scope) *at = l->scope;
     while (*at > scope) *at = l->proc->scopes[*at].parent;
     return *at == scope;
 }
