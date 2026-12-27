@@ -6,7 +6,7 @@ title: Install
 
 [![The latest release](https://img.shields.io/github/v/release/WoozChucky/rig)](https://github.com/WoozChucky/rig/releases/latest)
 
-Each release of Rig has the compiler built for Windows (x64), Linux (x86-64) and, from the release after 0.6.0 on, macOS (Apple Silicon), each with LLVM's linker, Rig's runtime (on Windows and Linux), the modules that ship with Rig, and libclang with clang's headers for `rig bindings` beside it, and the VS Code extension. The [release notes](https://github.com/WoozChucky/rig/releases/latest) say what is new; [every release](https://github.com/WoozChucky/rig/releases) is on GitHub.
+Each release of Rig has the compiler built for Windows (x64), Linux (x86-64) and, from 0.6.1 on, macOS (Apple Silicon), each with LLVM's linker, Rig's runtime (on Windows and Linux), the modules that ship with Rig, and libclang with clang's headers for `rig bindings` beside it, and the VS Code extension. The [release notes](https://github.com/WoozChucky/rig/releases/latest) say what is new; [every release](https://github.com/WoozChucky/rig/releases) is on GitHub.
 
 Rig is early: the language will change from one release to the next.
 
@@ -59,7 +59,7 @@ curl -fsSL https://woozchucky.github.io/rig/install.sh | sh -s -- --version 0.2.
 
 | Linux and macOS | Windows | |
 |---|---|---|
-| `--version 0.2.0` | `-Version 0.2.0` | Install that release instead of the latest. On macOS it must be one after 0.6.0: the earlier ones have no macOS download. |
+| `--version 0.2.0` | `-Version 0.2.0` | Install that release instead of the latest. On macOS it must be 0.6.1 or later: the earlier ones have no macOS download. |
 | `--no-modify-path` | `-NoModifyPath` | Leave your `PATH` alone: the user `PATH` on Windows, the shell files on Linux and macOS. |
 | `--no-vscode` | `-NoVSCode` | Don't install the VS Code extension (with the uninstall option: don't remove it). |
 | `--uninstall` | `-Uninstall` | Remove Rig. |
