@@ -175,6 +175,9 @@ bool lsp_write_stdout(String bytes);
 //   (PR_SET_PDEATHSIG) is SIGTERM, whose handler kills the child's
 //   process group, everything a #run started with it, when the child leads
 //   one, as lsp_run_child starts it, else ends the child alone (status 1).
+//   A thread of its own takes the signal when a #run's C has blocked it,
+//   and looks every second whether the server is still the parent, as the
+//   C may take the signal itself.
 //   It comes when the thread that started the child ends, which for the
 //   server is its worker, waiting on the child until it ends. A server
 //   that died before the signal was asked for is seen once it is: the

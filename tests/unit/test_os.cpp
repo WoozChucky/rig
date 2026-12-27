@@ -1893,12 +1893,13 @@ static void look_at_signal_mask(void *data) {
 }
 
 TEST(os_run_on_stack_gives_the_callers_signal_mask) {
-    // The waiting thread blocks the crash hook's signals before it makes
-    // the new one (issue #402), which would start with them blocked too: a
-    // program that killed itself there would go on running. So the function
-    // must be given the mask the caller had before, and the caller get it
-    // back. Here that blocks SIGUSR1, which the hook doesn't catch, and
-    // SIGFPE, which it does, but none of the hook's other signals.
+    // The waiting thread blocks every signal before it makes the new one
+    // (issues #402 and #418), which would start with them blocked too: a
+    // program that killed itself there would go on running, and Ctrl+C
+    // wouldn't stop rig. So the function must be given the mask the caller
+    // had before, and the caller get it back. Here that blocks SIGUSR1,
+    // which the crash hook doesn't catch, and SIGFPE, which it does, but no
+    // other.
     sigset_t blocked, found;
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGUSR1);
@@ -1923,6 +1924,8 @@ TEST(os_run_on_stack_gives_the_callers_signal_mask) {
         CHECK(sigismember(mask, SIGBUS) == 0);
         CHECK(sigismember(mask, SIGILL) == 0);
         CHECK(sigismember(mask, SIGABRT) == 0);
+        CHECK(sigismember(mask, SIGINT) == 0);
+        CHECK(sigismember(mask, SIGTERM) == 0);
     }
 }
 #endif

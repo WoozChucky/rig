@@ -154,7 +154,8 @@ void interp_free(Interp *in);
 // functions use the program's C locale, the global one, which lasts from
 // run to run; after it, however it ended, the calling thread's are back in
 // a "C" of their own, for the compiler's work (os_c_locale_for_run, spec
-// 10.8).
+// 10.8), and the thread blocks the signals it blocked before it
+// (os_put_back_signals).
 //
 // Values, arguments and results alike, are canonical: a u64 holding the
 // type's bits zero-extended from its width, an i1 0 or 1, an f32's bits in

@@ -58,7 +58,8 @@ static Array<String> tell_argv(Arena *a, const char *mode) {
 // by itself for 30. Windows: a process's handle is signalled when it ends,
 // and there's no handle to get once it's gone. Linux: the killed grandchild
 // is a zombie until whatever adopted it reaps it, and its /proc entry, which
-// says Z (or X) meanwhile, goes then.
+// says Z (or X) meanwhile, goes then. macOS has no /proc: there kill finds
+// the process until it's reaped, which launchd, who adopts it, does at once.
 static bool process_gone(Arena *a, String out) {
     long long pid = strtoll(string_cstr(a, out), nullptr, 10);
     if (pid <= 0) return false;
@@ -72,6 +73,11 @@ static bool process_gone(Arena *a, String out) {
     char path[64];
     snprintf(path, sizeof path, "/proc/%lld/stat", pid);
     for (s32 i = 0; i < 500; i++) {
+        if (HOST_IS_MACOS) {
+            if (kill((pid_t)pid, 0) != 0) return true;
+            pause_for(10);
+            continue;
+        }
         FILE *f = fopen(path, "r");
         if (!f) return true;
         char line[512] = {};
@@ -612,9 +618,35 @@ TEST(lsp_child_dies_with_the_server) {
     // closes with the server, and Windows then kills the job, both of them
     // (lsp_run_child's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). On Linux the
     // server's death is the child's SIGTERM (PR_SET_PDEATHSIG), which kills
-    // the child's process group, both of them.
+    // the child's process group, both of them; but here the child takes that
+    // signal with sigwait, as a #run's C may (issue #418), and it's the
+    // thread that looks for the server that kills the group.
     check_child_dies_with_its_runner("lsp_child_dies_with_the_server", nullptr);
 }
+
+#ifndef _WIN32
+TEST(lsp_child_takes_only_the_death_signal) {
+    // The thread that takes rig lsp-check's death signal starts with the
+    // others blocked (lsp_check_stdio): the child sends itself a SIGUSR1,
+    // which its own thread blocks and so should wait, most likely before
+    // the new thread has run at all, and then the death signal, whose
+    // handler kills the child's group. A thread that blocked nothing for a
+    // moment would take the SIGUSR1 there, and the child would die of it.
+    // The child's own thread must have its mask back first, for a #run's
+    // signals to reach it: it exits with 1 when SIGUSR1 is still blocked.
+    // So it does, on Linux, when the death signal wasn't asked for: the
+    // thread ends the check without it too (lsp_child_dies_with_the_server),
+    // but up to a second later.
+    Arena a = arena_make();
+    Array<String> argv = child_argv(&a, "signalled");
+    Process_Result result = {};
+    String why = {};
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 10000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK_EQ(result.exit_code, 128 + SIGKILL);
+    array_free(&argv);
+    arena_free(&a);
+}
+#endif
 
 #ifdef _WIN32
 TEST(timed_child_dies_with_its_runner) {
