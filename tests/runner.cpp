@@ -18472,18 +18472,21 @@ static String read_debugger_expectations(Arena *a, String path, String *expected
 }
 
 // The number of the first line of `script`, cdb's commands, that sets a
-// breakpoint that stays once hit, counting from 1; 0 when there's none. The
-// header says why there mustn't be one (issue #421).
+// breakpoint (bp, bu or bm, a number after it or not) without ` /1 ` right
+// after the command, so one that stays once hit, counting from 1; 0 when
+// there's none. The header says why there mustn't be one (issue #421).
 static s64 lasting_breakpoint(String script) {
     s64 line = 1;
-    for (s64 i = 0; i < script.count; line++) {
+    for (s64 i = 0; i < script.count;) {
+        while (i < script.count && (script.data[i] == ' ' || script.data[i] == '\t')) i++;
         s64 end = i;
-        while (end < script.count && script.data[end] != '\n') end++;
+        while (end < script.count && script.data[end] != '\n' && script.data[end] != ';') end++;
         String command = string_slice(script, i, end - i);
-        if ((starts_with(command, "bp ") || starts_with(command, "bm ")) && !starts_with(command, "bp /1 ") &&
-            !starts_with(command, "bm /1 ")) {
+        if ((starts_with(command, "bp") || starts_with(command, "bu") || starts_with(command, "bm")) &&
+            !starts_with(string_slice(command, 2, command.count - 2), " /1 ")) {
             return line;
         }
+        if (end < script.count && script.data[end] == '\n') line++;
         i = end + 1;
     }
     return 0;
