@@ -16365,6 +16365,8 @@ TEST(an_alias_of_a_procedure_its_signature_names) {
         {"T :: #type (a: T) -> int;\n", "1:1: 'T' is defined in terms of itself\n"},
         {"T :: U;\nU :: *T;\nf :: (a: T) { }\n", "1:1: 'T' is defined in terms of itself\n"},
         {"T :: f;\nf :: (a: [T]int, b: T) { }\n", "1:1: 'T' is defined in terms of itself\n"},
+        // T is found in U's circle, so nothing more is said of it.
+        {"U :: *T;\nf :: (a: [U]int, b: T) { }\nT :: f;\n", "1:1: 'U' is defined in terms of itself\n"},
     };
     for (const Case &k : cases) {
         CHECK_STR(check_source(&a, string_cstr(&a, string_printf(&a, "%smain :: () { }\n", k.text))), k.message);
